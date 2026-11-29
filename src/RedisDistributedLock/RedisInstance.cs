@@ -1,7 +1,6 @@
 using StackExchange.Redis;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
@@ -65,12 +64,11 @@ internal sealed class RedisInstance(Task<IConnectionMultiplexer> multiplexer, IE
         }
 
         var serverIds = new List<string>();
-        using var reader = new StringReader(info);
-        while (reader.ReadLine() is { } line)
+        foreach (var line in info.AsSpan().EnumerateLines())
         {
             if (line.StartsWith(RunIdField, StringComparison.Ordinal))
             {
-                serverIds.Add(line.Substring(RunIdField.Length).Trim());
+                serverIds.Add(line[RunIdField.Length..].Trim().ToString());
             }
         }
 

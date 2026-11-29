@@ -1,5 +1,6 @@
 using RedisDistributedLock.Abstractions;
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -112,6 +113,54 @@ public class RenewableDistributedLockHandleTests
         Assert.False(handle.InnerLock.IsValid);
         Assert.NotNull(await manager.TryLockAsync("a", LockPeriod, TestCancelled));
 
+        await time.DisposeAsync(handle);
+    }
+
+    [Fact]
+    public async Task Handle_WhenALockLostCallbackThrows_StillStopsRenewingAndReleasesTheLockWhenDisposed()
+    {
+        var (manager, instances, time) = FakeTime.Create();
+        var handle = await CreateHandleAsync(manager);
+        Assert.NotNull(handle);
+        var callbacks = new StrongBox<int>();
+        handle.LockLost.Register(() =>
+            {
+                Interlocked.Increment(ref callbacks.Value);
+                throw new InvalidOperationException("The holder's callback failed.");
+            }
+        );
+        Assert.All(instances, instance => instance.Mode = FakeRedisMode.Hung);
+        Assert.True(await time.AdvanceUntilAsync(() => handle.LockLost.IsCancellationRequested, LockPeriod * 2));
+
+        // The instances still hold the key for the rest of its time to live: a renewal would bring the lock back
+        Assert.All(instances, instance => instance.Mode = FakeRedisMode.Healthy);
+        var extensions = instances[0].Extensions;
+        await time.AdvanceAsync(LeasePeriod * 2);
+        Assert.Equal(extensions, instances[0].Extensions);
+
+        await time.DisposeAsync(handle);
+
+        Assert.Equal(1, Volatile.Read(ref callbacks.Value));
+        Assert.All(instances, instance => Assert.False(instance.HasKey("lock_a")));
+        Assert.NotNull(await manager.TryLockAsync("a", LockPeriod, TestCancelled));
+    }
+
+    [Fact]
+    public async Task Handle_WhenALockLostCallbackThrows_StillStopsRenewingAfterThePreExecuteCheckFails()
+    {
+        var (manager, instances, time) = FakeTime.Create();
+        var keepRenewing = true;
+        var handle = await CreateHandleAsync(manager, preExecuteCheck: () => Volatile.Read(ref keepRenewing));
+        Assert.NotNull(handle);
+        handle.LockLost.Register(() => throw new InvalidOperationException("The holder's callback failed."));
+        await time.AdvanceAsync(LockPeriod);
+
+        Volatile.Write(ref keepRenewing, false);
+        Assert.True(await time.AdvanceUntilAsync(() => handle.LockLost.IsCancellationRequested, LeasePeriod));
+        var extensions = instances[0].Extensions;
+        await time.AdvanceAsync(LockPeriod);
+
+        Assert.Equal(extensions, instances[0].Extensions);
         await time.DisposeAsync(handle);
     }
 

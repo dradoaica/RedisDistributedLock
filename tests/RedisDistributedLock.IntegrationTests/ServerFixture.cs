@@ -2,7 +2,6 @@ using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -21,13 +20,13 @@ public abstract class ServerFixture(
     string defaultConnectionStrings
 ) : IAsyncLifetime
 {
+    private string? _unavailable;
+
     public IReadOnlyList<string> ConnectionStrings { get; } =
         (Environment.GetEnvironmentVariable(connectionStringsVariable) ?? defaultConnectionStrings).Split(
             ';',
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
         );
-
-    public string? Unavailable { get; private set; }
 
     public async ValueTask InitializeAsync()
     {
@@ -48,13 +47,13 @@ public abstract class ServerFixture(
                 var info = (string?)await multiplexer.GetDatabase().ExecuteAsync("INFO", "server") ?? string.Empty;
                 if (info.Contains("valkey_version:", StringComparison.Ordinal) != isValkey)
                 {
-                    Unavailable = $"The server at {connectionString} is not {serverName}.";
+                    _unavailable = $"The server at {connectionString} is not {serverName}.";
                     break;
                 }
             }
             catch (Exception ex)
             {
-                Unavailable = $"{serverName} at {connectionString} can't be reached: {ex.Message}";
+                _unavailable = $"{serverName} at {connectionString} can't be reached: {ex.Message}";
                 break;
             }
         }
@@ -66,14 +65,14 @@ public abstract class ServerFixture(
         Options.Create(
             new RedisDistributedLockOptions
             {
-                RedisConnectionStrings = ConnectionStrings.Concat(extraConnectionStrings).ToList(),
+                RedisConnectionStrings = [.. ConnectionStrings, .. extraConnectionStrings,],
             }
         )
     );
 
     public void SkipIfUnavailable()
     {
-        if (Unavailable == null)
+        if (_unavailable == null)
         {
             return;
         }
@@ -84,14 +83,16 @@ public abstract class ServerFixture(
                 StringComparison.OrdinalIgnoreCase
             ))
         {
-            Assert.Fail(Unavailable);
+            Assert.Fail(_unavailable);
         }
 
-        Assert.Skip(Unavailable);
+        Assert.Skip(_unavailable);
     }
 }
 
 /// <summary>The Redis masters, overridable with <c>REDIS_TEST_CONNECTION_STRINGS</c>.</summary>
+// Created by xUnit, for IClassFixture<RedisFixture>
+// ReSharper disable once ClassNeverInstantiated.Global
 public sealed class RedisFixture() : ServerFixture(
     "Redis",
     false,
@@ -100,6 +101,8 @@ public sealed class RedisFixture() : ServerFixture(
 );
 
 /// <summary>The Valkey masters, overridable with <c>VALKEY_TEST_CONNECTION_STRINGS</c>.</summary>
+// Created by xUnit, for IClassFixture<ValkeyFixture>
+// ReSharper disable once ClassNeverInstantiated.Global
 public sealed class ValkeyFixture() : ServerFixture(
     "Valkey",
     true,

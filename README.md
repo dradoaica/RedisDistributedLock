@@ -9,10 +9,13 @@ this document says Redis, Valkey works the same way, with the same connection st
 
 ## Installation
 
-The package is published to [GitHub Packages](https://github.com/dradoaica/RedisDistributedLock/packages):
+The package is published to [GitHub Packages](https://github.com/dradoaica/RedisDistributedLock/packages), which needs
+a GitHub token with the `read:packages` scope, even for a public package. Add the feed once, then install:
 
 ```bash
-dotnet add package RedisDistributedLock
+dotnet nuget add source https://nuget.pkg.github.com/dradoaica/index.json --name github \
+    --username <your GitHub user> --password <token> --store-password-in-clear-text
+dotnet add package RedisDistributedLock --source github
 ```
 
 ## Registration
@@ -67,7 +70,9 @@ await DoWorkAsync(cts.Token);
 - `preExecuteCheck` is called before each renewal. Returning `false` stops the renewal and cancels `LockLost`. The lock
   is then left to expire rather than released, which gives you the rest of the lock period to stop.
 - `LockLost` is canceled when the lock is held by someone else, or at the moment it expires without having been renewed
-  (e.g. because a majority of the masters stayed unreachable). It is not canceled when you release the lock.
+  (e.g. because a majority of the masters stayed unreachable). It is not canceled when you release the lock. Callbacks
+  you register on it run on the renewal's thread, so keep them short; one that throws is logged and doesn't affect the
+  handle.
 
 ### A lock with a fixed lifetime
 
@@ -138,6 +143,17 @@ So use these locks to avoid doing the same work twice, not as the only protectio
 concurrently. For that, also make the protected resource reject stale writers, e.g. with a version check or a
 [fencing token](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html), which this library doesn't
 provide.
+
+## What's new in 3.1
+
+3.1 is a drop-in update of 3.0, with no changes to the public API:
+
+- **Fix**: a callback registered on `LockLost` that throws no longer breaks the handle. When the lock expired, such a
+  callback used to keep the renewal running, so the handle could hold on to the lock again once the masters were back,
+  and disposing of the handle threw and didn't release the lock. The callback's exception is now logged at `Warning`.
+- **Dependencies**: Microsoft.Bcl.TimeProvider is no longer used, since .NET 10 has everything it provided. The
+  Microsoft.Extensions dependencies stay on the 10.0 versions.
+- **Documentation**: every public type and member has XML documentation, for IntelliSense.
 
 ## Upgrading from 2.x
 

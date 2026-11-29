@@ -8,8 +8,12 @@ using System.Linq;
 
 namespace RedisDistributedLock;
 
+// Public API: consumers call each overload and chain calls on the returned service collection
+// ReSharper disable MemberCanBePrivate.Global, UnusedMethodReturnValue.Global
+/// <summary>Registers <see cref="IDistributedLockManager" /> in a service collection.</summary>
 public static class RedisDistributedLockExtensions
 {
+    /// <summary>Registers a lock manager that uses a single Redis instance.</summary>
     public static IServiceCollection AddRedisDistributedLock(
         this IServiceCollection services,
         string redisConnectionString,

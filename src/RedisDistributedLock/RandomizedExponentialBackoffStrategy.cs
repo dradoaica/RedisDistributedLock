@@ -10,19 +10,18 @@ namespace RedisDistributedLock;
 internal class RandomizedExponentialBackoffStrategy : IDelayStrategy
 {
     private const double RandomizationFactor = 0.2;
-    private readonly TimeSpan deltaBackoff;
-    private readonly TimeSpan maximumInterval;
-    private readonly TimeSpan minimumInterval;
-    private uint backoffExponent;
-    private TimeSpan currentInterval;
-    private Random? random;
+    private readonly TimeSpan _deltaBackoff;
+    private readonly TimeSpan _maximumInterval;
+    private readonly TimeSpan _minimumInterval;
+    private uint _backoffExponent;
+    private TimeSpan _currentInterval;
 
     public RandomizedExponentialBackoffStrategy(TimeSpan minimumInterval, TimeSpan maximumInterval)
         : this(minimumInterval, maximumInterval, minimumInterval)
     {
     }
 
-    public RandomizedExponentialBackoffStrategy(
+    private RandomizedExponentialBackoffStrategy(
         TimeSpan minimumInterval,
         TimeSpan maximumInterval,
         TimeSpan deltaBackoff
@@ -46,9 +45,9 @@ internal class RandomizedExponentialBackoffStrategy : IDelayStrategy
             );
         }
 
-        this.minimumInterval = minimumInterval;
-        this.maximumInterval = maximumInterval;
-        this.deltaBackoff = deltaBackoff;
+        _minimumInterval = minimumInterval;
+        _maximumInterval = maximumInterval;
+        _deltaBackoff = deltaBackoff;
     }
 
     public TimeSpan GetNextDelay(bool executionSucceeded)
@@ -56,44 +55,37 @@ internal class RandomizedExponentialBackoffStrategy : IDelayStrategy
         if (executionSucceeded)
         {
             // Back to the normal (maximum) interval
-            currentInterval = maximumInterval;
-            backoffExponent = 0;
+            _currentInterval = _maximumInterval;
+            _backoffExponent = 0;
         }
-        else if (backoffExponent == 0)
+        else if (_backoffExponent == 0)
         {
             // First failure after a success: retry as soon as possible
-            currentInterval = minimumInterval;
-            backoffExponent = 1;
+            _currentInterval = _minimumInterval;
+            _backoffExponent = 1;
         }
-        else if (currentInterval != maximumInterval)
+        else if (_currentInterval != _maximumInterval)
         {
             var incrementMsec = RandomNext(1.0 - RandomizationFactor, 1.0 + RandomizationFactor) *
-                                Math.Pow(2.0, backoffExponent - 1) *
-                                deltaBackoff.TotalMilliseconds;
-            var backoffInterval = minimumInterval + TimeSpan.FromMilliseconds(incrementMsec);
+                                Math.Pow(2.0, _backoffExponent - 1) *
+                                _deltaBackoff.TotalMilliseconds;
+            var backoffInterval = _minimumInterval + TimeSpan.FromMilliseconds(incrementMsec);
 
-            if (backoffInterval < maximumInterval)
+            if (backoffInterval < _maximumInterval)
             {
-                currentInterval = backoffInterval;
-                backoffExponent++;
+                _currentInterval = backoffInterval;
+                _backoffExponent++;
             }
             else
             {
-                currentInterval = maximumInterval;
+                _currentInterval = _maximumInterval;
             }
         }
         // else do nothing and keep current interval equal to max
 
-        return currentInterval;
+        return _currentInterval;
     }
 
-    private double RandomNext(double minimum, double maximum)
-    {
-        if (random == null)
-        {
-            random = new Random();
-        }
-
-        return (random.NextDouble() * (maximum - minimum)) + minimum;
-    }
+    private static double RandomNext(double minimum, double maximum) =>
+        (Random.Shared.NextDouble() * (maximum - minimum)) + minimum;
 }

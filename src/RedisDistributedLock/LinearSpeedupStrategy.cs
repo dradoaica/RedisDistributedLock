@@ -9,10 +9,10 @@ namespace RedisDistributedLock;
 /// </summary>
 internal class LinearSpeedupStrategy : IDelayStrategy
 {
-    private readonly int failureSpeedupDivisor;
-    private readonly TimeSpan minimumInterval;
-    private readonly TimeSpan normalInterval;
-    private TimeSpan currentInterval;
+    private readonly int _failureSpeedupDivisor;
+    private readonly TimeSpan _minimumInterval;
+    private readonly TimeSpan _normalInterval;
+    private TimeSpan _currentInterval;
 
     public LinearSpeedupStrategy(TimeSpan normalInterval, TimeSpan minimumInterval, int failureSpeedupDivisor = 2)
     {
@@ -42,25 +42,25 @@ internal class LinearSpeedupStrategy : IDelayStrategy
             );
         }
 
-        this.normalInterval = normalInterval;
-        this.minimumInterval = minimumInterval;
-        this.failureSpeedupDivisor = failureSpeedupDivisor;
-        currentInterval = normalInterval;
+        _normalInterval = normalInterval;
+        _minimumInterval = minimumInterval;
+        _failureSpeedupDivisor = failureSpeedupDivisor;
+        _currentInterval = normalInterval;
     }
 
     public TimeSpan GetNextDelay(bool executionSucceeded)
     {
         if (executionSucceeded)
         {
-            currentInterval = normalInterval;
+            _currentInterval = _normalInterval;
         }
         else
         {
-            var speedupInterval = new TimeSpan(currentInterval.Ticks / failureSpeedupDivisor);
-            currentInterval = Max(speedupInterval, minimumInterval);
+            var speedupInterval = new TimeSpan(_currentInterval.Ticks / _failureSpeedupDivisor);
+            _currentInterval = Max(speedupInterval, _minimumInterval);
         }
 
-        return currentInterval;
+        return _currentInterval;
     }
 
     private static TimeSpan Max(TimeSpan x, TimeSpan y) => x.Ticks > y.Ticks ? x : y;

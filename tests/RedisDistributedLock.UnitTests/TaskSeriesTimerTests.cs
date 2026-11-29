@@ -88,17 +88,17 @@ public class TaskSeriesTimerTests
 
     private sealed class CountingCommand(TimeSpan delay) : ITaskSeriesCommand
     {
-        private readonly SemaphoreSlim executed = new(0);
-        private int executions;
+        private readonly SemaphoreSlim _executed = new(0);
+        private int _executions;
 
-        public int Executions => Volatile.Read(ref executions);
+        public int Executions => Volatile.Read(ref _executions);
 
         public int? ThrowOnExecution { get; init; }
 
         public Task<TaskSeriesCommandResult> ExecuteAsync(CancellationToken cancellationToken)
         {
-            var execution = Interlocked.Increment(ref executions);
-            executed.Release();
+            var execution = Interlocked.Increment(ref _executions);
+            _executed.Release();
             if (execution == ThrowOnExecution)
             {
                 throw new InvalidOperationException("The command failed.");
@@ -111,7 +111,7 @@ public class TaskSeriesTimerTests
         {
             for (var i = 0; i < count; i++)
             {
-                Assert.True(await executed.WaitAsync(TimeSpan.FromSeconds(5)), "The command wasn't executed in time.");
+                Assert.True(await _executed.WaitAsync(TimeSpan.FromSeconds(5)), "The command wasn't executed in time.");
             }
         }
     }

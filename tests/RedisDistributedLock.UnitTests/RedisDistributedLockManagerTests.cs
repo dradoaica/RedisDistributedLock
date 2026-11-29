@@ -387,6 +387,8 @@ public class RedisDistributedLockManagerTests
         Assert.NotNull(acquired);
 
         await manager.DisposeAsync();
+        // Disposing of it both ways must be harmless
+        // ReSharper disable once MethodHasAsyncOverload
         manager.Dispose();
 
         await Assert.ThrowsAsync<ObjectDisposedException>(() => manager.TryLockAsync("b", Period, TestCancelled));

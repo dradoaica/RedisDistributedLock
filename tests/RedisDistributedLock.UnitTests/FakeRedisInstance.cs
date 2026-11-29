@@ -19,8 +19,8 @@ public enum FakeRedisMode
 /// <summary>An in-memory stand-in for one Redis master that can be taken down, hung or wiped.</summary>
 internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) : IRedisInstance
 {
-    private readonly Dictionary<string, (byte[] Value, long ExpiresAt)> keys = new();
-    private int extensions;
+    private readonly Dictionary<string, (byte[] Value, long ExpiresAt)> _keys = new();
+    private int _extensions;
 
     public FakeRedisMode Mode { get; set; } = FakeRedisMode.Healthy;
 
@@ -28,7 +28,7 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
     public string ServerId { get; set; } = Guid.NewGuid().ToString("N");
 
     /// <summary>How many times a key was extended.</summary>
-    public int Extensions => Volatile.Read(ref extensions);
+    public int Extensions => Volatile.Read(ref _extensions);
 
     public string Name { get; } = name;
 
@@ -42,7 +42,7 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
                 return false;
             }
 
-            keys[key] = (value, GetExpiry(ttl));
+            _keys[key] = (value, GetExpiry(ttl));
             return true;
         }
     );
@@ -54,8 +54,8 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
                 return false;
             }
 
-            keys[key] = (value, GetExpiry(ttl));
-            Interlocked.Increment(ref extensions);
+            _keys[key] = (value, GetExpiry(ttl));
+            Interlocked.Increment(ref _extensions);
             return true;
         }
     );
@@ -67,13 +67,13 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
                 return true;
             }
 
-            return current.SequenceEqual(value) && keys.Remove(key);
+            return current.SequenceEqual(value) && _keys.Remove(key);
         }
     );
 
     public bool HasKey(string key)
     {
-        lock (keys)
+        lock (_keys)
         {
             return TryGet(key, out _);
         }
@@ -82,9 +82,9 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
     /// <summary>Loses all keys, like a master restarted without persistence.</summary>
     public void Clear()
     {
-        lock (keys)
+        lock (_keys)
         {
-            keys.Clear();
+            _keys.Clear();
         }
     }
 
@@ -100,7 +100,7 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
             case FakeRedisMode.Hung:
                 return new TaskCompletionSource<T>().Task;
             default:
-                lock (keys)
+                lock (_keys)
                 {
                     return Task.FromResult(command());
                 }
@@ -109,13 +109,13 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
 
     private bool TryGet(string key, out byte[] value)
     {
-        if (keys.TryGetValue(key, out var entry) && timeProvider.GetTimestamp() < entry.ExpiresAt)
+        if (_keys.TryGetValue(key, out var entry) && timeProvider.GetTimestamp() < entry.ExpiresAt)
         {
             value = entry.Value;
             return true;
         }
 
-        keys.Remove(key);
+        _keys.Remove(key);
         value = [];
         return false;
     }

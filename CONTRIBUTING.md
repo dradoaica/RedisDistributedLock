@@ -22,7 +22,7 @@ dotnet restore
 dotnet build -c Release
 ```
 
-The library targets `netstandard2.1`, so please avoid APIs that are not available on that target.
+The library targets `net10.0`.
 
 ### Testing
 
@@ -34,7 +34,8 @@ dotnet test
 The unit tests (`tests/RedisDistributedLock.UnitTests`) replace the Redis masters with in-memory fakes that can be taken
 down, hung or wiped, so they need no Redis. They also replace the clock (`RedisDistributedLockOptions.TimeProvider`)
 with one that only the test moves, so a lock period can't run out because the machine was slow: measure time in the
-library with the `TimeProvider`, never with `Stopwatch` or `Task.Delay`, and move the clock in a test with the helpers
+library with the `TimeProvider` (e.g. `Task.Delay(delay, timeProvider, cancellationToken)`), never with `Stopwatch` or a
+`Task.Delay` without it, and move the clock in a test with the helpers
 of `FakeTime`. The integration tests (`tests/RedisDistributedLock.IntegrationTests`) run
 the same tests against real Redis masters and against real Valkey masters: the three of each started by
 `docker-compose.yaml` (Redis on ports 6379 to 6381, Valkey on 6382 to 6384), or the semicolon-separated connection
@@ -122,8 +123,19 @@ Please open an [issue](https://github.com/dradoaica/RedisDistributedLock/issues/
 
 - Branch from `main` and keep each PR focused on a single change.
 - Follow the code style defined in `.editorconfig` (file-scoped namespaces, primary constructors where they fit,
-  nullable
-  reference types enabled). Fix any new compiler warnings.
+  nullable reference types enabled) and JetBrains' default naming (e.g. `_camelCase` private fields). Fix any new
+  compiler warnings.
+- Keep the JetBrains code cleanup and inspections clean, in Rider or with the
+  [ReSharper command line tools](https://www.jetbrains.com/help/resharper/ReSharper_Command_Line_Tools.html)
+  (`dotnet tool install -g JetBrains.ReSharper.GlobalTools`):
+
+  ```bash
+  jb cleanupcode RedisDistributedLock.slnx --profile="Built-in: Full Cleanup"
+  jb inspectcode RedisDistributedLock.slnx --severity=SUGGESTION --output=inspect.sarif
+  ```
+
+  The cleanup should leave the code unchanged and the inspection report no issues. Suppress an intended finding where
+  it occurs (e.g. public API that nothing in the solution calls), with a comment saying why.
 - Use `ConfigureAwait(false)` on awaited calls inside the library.
 - Don't bump `<Version>` in `RedisDistributedLock.csproj` in your PR. A release is a published GitHub release: the
   Release workflow runs the tests, packs the project with the version of the release's tag (e.g. `3.0.0`) and pushes it
@@ -141,9 +153,8 @@ Please open an [issue](https://github.com/dradoaica/RedisDistributedLock/issues/
   `IRenewableDistributedLockHandle`, `RenewalRetryStrategy`, `RedisDistributedLockManager`,
   `RedisDistributedLockOptions`, `AddRedisDistributedLock`, `DistributedLockLostException`) is used by downstream
   applications. Avoid breaking changes; if one is necessary, call it out clearly.
-- **Minimal dependencies**: The library intentionally depends only on StackExchange.Redis, Microsoft.Extensions
-  abstractions and Microsoft.Bcl.TimeProvider (the clock, so that tests can replace it). New dependencies need a strong
-  justification.
+- **Minimal dependencies**: The library intentionally depends only on StackExchange.Redis and the
+  Microsoft.Extensions abstractions. New dependencies need a strong justification.
 - **Reliability**: We welcome improvements to error handling, retry/backoff behavior, and lease renewal. Describe the
   scenario that motivated the change and how you verified it.
 - **Performance**: Include before/after measurements (e.g. BenchmarkDotNet) for performance changes. Optimizations

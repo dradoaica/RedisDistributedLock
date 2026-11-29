@@ -2,6 +2,10 @@
 
 namespace RedisDistributedLock.Abstractions;
 
+/// <summary>
+///     A lock acquired through <see cref="IDistributedLockManager" />. It is a lease: it can only be assumed to be
+///     held until it expires, unless it is renewed.
+/// </summary>
 public interface IDistributedLock
 {
     /// <summary>The Lock identity, as passed when acquiring the lock.</summary>

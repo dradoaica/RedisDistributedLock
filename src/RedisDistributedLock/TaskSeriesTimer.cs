@@ -12,77 +12,77 @@ internal sealed class TaskSeriesTimer(
     Func<bool>? preExecuteCheck = null
 ) : ITaskSeriesTimer
 {
-    private readonly CancellationTokenSource cancellationTokenSource = new();
-    private readonly ITaskSeriesCommand command = command ?? throw new ArgumentNullException(nameof(command));
-    private readonly Task initialWait = initialWait ?? throw new ArgumentNullException(nameof(initialWait));
-    private bool disposed;
-    private Task? run;
-    private bool started;
-    private bool stopped;
+    private readonly CancellationTokenSource _cancellationTokenSource = new();
+    private readonly ITaskSeriesCommand _command = command ?? throw new ArgumentNullException(nameof(command));
+    private readonly Task _initialWait = initialWait ?? throw new ArgumentNullException(nameof(initialWait));
+    private bool _disposed;
+    private Task? _run;
+    private bool _started;
+    private bool _stopped;
 
     public void Start()
     {
         ThrowIfDisposed();
 
-        if (started)
+        if (_started)
         {
             throw new InvalidOperationException("The timer has already been started; it cannot be restarted.");
         }
 
-        run = RunAsync(cancellationTokenSource.Token);
-        started = true;
+        _run = RunAsync(_cancellationTokenSource.Token);
+        _started = true;
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
 
-        if (!started)
+        if (!_started || _run is null)
         {
             throw new InvalidOperationException("The timer has not yet been started.");
         }
 
-        if (stopped)
+        if (_stopped)
         {
             throw new InvalidOperationException("The timer has already been stopped.");
         }
 
-        cancellationTokenSource.Cancel();
-        return StopAsyncCore(cancellationToken);
+        _cancellationTokenSource.Cancel();
+        return StopAsyncCore(_run, cancellationToken);
     }
 
     public void Cancel()
     {
         ThrowIfDisposed();
-        cancellationTokenSource.Cancel();
+        _cancellationTokenSource.Cancel();
     }
 
     public void Dispose()
     {
-        if (!disposed)
+        if (!_disposed)
         {
             // Running callers might still be using the cancellation token.
             // Mark it canceled but don't dispose of the source while the callers are running.
             // Otherwise, callers would receive ObjectDisposedException when calling token.Register.
             // For now, rely on finalization to clean up cancellationTokenSource's wait handle (if allocated).
-            cancellationTokenSource.Cancel();
+            _cancellationTokenSource.Cancel();
 
-            disposed = true;
+            _disposed = true;
         }
     }
 
-    private async Task StopAsyncCore(CancellationToken cancellationToken)
+    private async Task StopAsyncCore(Task running, CancellationToken cancellationToken)
     {
         await Task.Delay(0, cancellationToken).ConfigureAwait(false);
         var cancellationTaskSource = new TaskCompletionSource<object>();
 
-        await using (cancellationToken.Register(() => cancellationTaskSource.SetCanceled()))
+        await using (cancellationToken.Register(() => cancellationTaskSource.TrySetCanceled(cancellationToken)))
         {
             // Wait for all pending command tasks to complete (or cancellation of the token) before returning.
-            await Task.WhenAny(run, cancellationTaskSource.Task).ConfigureAwait(false);
+            await Task.WhenAny(running, cancellationTaskSource.Task).ConfigureAwait(false);
         }
 
-        stopped = true;
+        _stopped = true;
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -92,14 +92,14 @@ internal sealed class TaskSeriesTimer(
             // Allow Start to return immediately without waiting for any initial iteration work to start.
             await Task.Yield();
 
-            var wait = initialWait;
+            var wait = _initialWait;
 
             // Execute tasks one at a time (in a series) until stopped.
             while (!cancellationToken.IsCancellationRequested)
             {
                 var cancellationTaskSource = new TaskCompletionSource<object>();
 
-                await using (cancellationToken.Register(() => cancellationTaskSource.SetCanceled()))
+                await using (cancellationToken.Register(() => cancellationTaskSource.TrySetCanceled(cancellationToken)))
                 {
                     try
                     {
@@ -116,7 +116,7 @@ internal sealed class TaskSeriesTimer(
                     if (preExecuteCheck != null && !preExecuteCheck())
                     {
                         // Not StopAsync: it waits for this very task to complete.
-                        cancellationTokenSource.Cancel();
+                        await _cancellationTokenSource.CancelAsync().ConfigureAwait(false);
                     }
                 }
                 catch
@@ -131,7 +131,7 @@ internal sealed class TaskSeriesTimer(
 
                 try
                 {
-                    var result = await command.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+                    var result = await _command.ExecuteAsync(cancellationToken).ConfigureAwait(false);
                     wait = result.Wait;
                 }
                 catch (OperationCanceledException)
@@ -149,7 +149,7 @@ internal sealed class TaskSeriesTimer(
 
     private void ThrowIfDisposed()
     {
-        if (disposed)
+        if (_disposed)
         {
             throw new ObjectDisposedException(null);
         }

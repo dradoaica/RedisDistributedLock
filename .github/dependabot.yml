@@ -13,6 +13,12 @@ updates:
         patterns:
           - Microsoft.Testing.*
           - xunit*
+    ignore:
+      # stay on the .NET 10 (LTS) line: take its minor/patch updates, not the v11 major
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Bcl.*"
+        update-types: ["version-update:semver-major"]
 
   # the actions of the workflows, pinned by commit
   - package-ecosystem: github-actions

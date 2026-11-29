@@ -4,6 +4,8 @@ using System.Threading.Tasks;
 
 namespace RedisDistributedLock.Abstractions;
 
+// Public API: consumers call these through the interface, which nothing in this solution does
+// ReSharper disable UnusedMemberInSuper.Global
 /// <summary>Manage distributed lock. A lock is specified by lockId.</summary>
 /// <remarks></remarks>
 public interface IDistributedLockManager

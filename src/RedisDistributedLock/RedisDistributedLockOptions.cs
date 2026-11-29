@@ -4,8 +4,13 @@ using System.Collections.Generic;
 
 namespace RedisDistributedLock;
 
+/// <summary>The options of <see cref="RedisDistributedLockManager" />. At least one Redis master must be configured.</summary>
 public class RedisDistributedLockOptions
 {
+    /// <summary>
+    ///     Connection string of a Redis master, used together with <see cref="RedisConnectionStrings" /> and
+    ///     <see cref="ConnectionMultiplexers" />.
+    /// </summary>
     public string? RedisConnectionString { get; set; }
 
     /// <summary>

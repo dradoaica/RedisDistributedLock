@@ -19,7 +19,7 @@ internal sealed class RenewableDistributedLockHandle(
     CancellationTokenSource stopExpiryWatch
 ) : IRenewableDistributedLockHandle
 {
-    private int disposed;
+    private int _disposed;
 
     /// <summary>The inner lock for the underlying implementation. This is a pluggable implementation.</summary>
     public IDistributedLock InnerLock { get; } = handle;
@@ -30,7 +30,7 @@ internal sealed class RenewableDistributedLockHandle(
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref disposed, 1) != 0)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
@@ -38,7 +38,7 @@ internal sealed class RenewableDistributedLockHandle(
         try
         {
             // First, so that the release below isn't taken for a loss
-            stopExpiryWatch.Cancel();
+            await stopExpiryWatch.CancelAsync().ConfigureAwait(false);
             await expiryWatch.ConfigureAwait(false);
             await renewal.StopAsync(CancellationToken.None).ConfigureAwait(false);
             renewal.Dispose();

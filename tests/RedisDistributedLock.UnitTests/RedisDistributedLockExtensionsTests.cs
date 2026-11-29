@@ -32,8 +32,8 @@ public class RedisDistributedLockExtensionsTests
         services.AddRedisDistributedLock("redis1:6379", options => options.InstanceTimeout = TimeSpan.FromSeconds(-5));
         using var serviceProvider = services.BuildServiceProvider();
 
-        var exception = Assert.Throws<OptionsValidationException>(() =>
-            serviceProvider.GetRequiredService<IDistributedLockManager>()
+        var exception = Assert.Throws<OptionsValidationException>(
+            serviceProvider.GetRequiredService<IDistributedLockManager>
         );
 
         Assert.Contains(nameof(RedisDistributedLockOptions.InstanceTimeout), exception.Message);

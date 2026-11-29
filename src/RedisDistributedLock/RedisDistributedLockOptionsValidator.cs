@@ -5,6 +5,8 @@ using System.Linq;
 
 namespace RedisDistributedLock;
 
+// The options come from configuration binding or the caller's code, which can set null despite the annotations
+// ReSharper disable ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
 internal sealed class RedisDistributedLockOptionsValidator : IValidateOptions<RedisDistributedLockOptions>
 {
     public ValidateOptionsResult Validate(string? name, RedisDistributedLockOptions options)

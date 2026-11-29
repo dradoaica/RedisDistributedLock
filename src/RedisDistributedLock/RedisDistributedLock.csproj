@@ -2,7 +2,7 @@
 
     <PropertyGroup>
         <TargetFramework>net10.0</TargetFramework>
-        <Version>3.0.0</Version>
+        <Version>3.1.0</Version>
         <LangVersion>default</LangVersion>
         <Nullable>enable</Nullable>
     </PropertyGroup>
@@ -21,8 +21,6 @@
         <EmbedUntrackedSources>true</EmbedUntrackedSources>
         <DebugType>embedded</DebugType>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
-        <!-- Not every public member is documented yet -->
-        <NoWarn>$(NoWarn);CS1591</NoWarn>
     </PropertyGroup>
 
     <ItemGroup>
@@ -31,7 +29,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.Bcl.TimeProvider" Version="10.0.15"/>
         <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15"/>
         <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15"/>
         <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.15"/>

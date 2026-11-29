@@ -15,7 +15,8 @@ internal static class RenewableDistributedLockHandleFactory
         IDistributedLock lockHandle,
         Func<bool>? preExecuteCheck,
         CancellationTokenSource lockLost,
-        TimeProvider timeProvider
+        TimeProvider timeProvider,
+        ILogger logger
     )
     {
         // renew the lease when it is halfway to expiring
@@ -32,24 +33,35 @@ internal static class RenewableDistributedLockHandleFactory
             lockHandle,
             speedupStrategy,
             timeProvider,
-            lockLost
+            lockLost,
+            logger
         );
         return new TaskSeriesTimer(
             command,
-            timeProvider.Delay(normalUpdateInterval),
-            preExecuteCheck == null ? null : () => CheckOrSignalLockLost(preExecuteCheck, lockLost)
+            Task.Delay(normalUpdateInterval, timeProvider),
+            preExecuteCheck == null ? null : () => CheckOrSignalLockLost(
+                preExecuteCheck,
+                lockLost,
+                logger,
+                lockHandle.LockId
+            )
         );
     }
 
     // Once the check stops the renewal the lock expires, so the holder must be told just as when a renewal fails
-    private static bool CheckOrSignalLockLost(Func<bool> preExecuteCheck, CancellationTokenSource lockLost)
+    private static bool CheckOrSignalLockLost(
+        Func<bool> preExecuteCheck,
+        CancellationTokenSource lockLost,
+        ILogger logger,
+        string lockId
+    )
     {
         if (preExecuteCheck())
         {
             return true;
         }
 
-        lockLost.Cancel();
+        LockLostSignal.Signal(lockLost, logger, lockId);
         return false;
     }
 
@@ -78,13 +90,13 @@ internal static class RenewableDistributedLockHandleFactory
                         "The distributed lock '{LockId}' expired before it could be renewed.",
                         lockHandle.LockId
                     );
-                    lockLost.Cancel();
-                    // A renewal that succeeded from here on would bring back a lock its holder already gave up
+                    // First: a renewal that succeeded from here on would bring back a lock its holder already gave up
                     renewal.Cancel();
+                    LockLostSignal.Signal(lockLost, logger, lockHandle.LockId);
                     return;
                 }
 
-                await timeProvider.Delay(timeUntilExpiry, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(timeUntilExpiry, timeProvider, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -111,7 +123,8 @@ internal static class RenewableDistributedLockHandleFactory
             lockHandle,
             preExecuteCheck,
             lockLost,
-            timeProvider
+            timeProvider,
+            logger
         );
         renewal.Start();
         var stopExpiryWatch = new CancellationTokenSource();
