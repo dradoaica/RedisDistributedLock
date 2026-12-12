@@ -9,7 +9,7 @@ namespace RedisDistributedLock;
 internal sealed class TaskSeriesTimer(
     ITaskSeriesCommand? command,
     Task? initialWait,
-    Func<bool>? preExecuteCheck = null
+    Func<CancellationToken, ValueTask<bool>>? preExecuteCheck = null
 ) : ITaskSeriesTimer
 {
     private readonly CancellationTokenSource _cancellationTokenSource = new();
@@ -113,7 +113,9 @@ internal sealed class TaskSeriesTimer(
 
                 try
                 {
-                    if (preExecuteCheck != null && !preExecuteCheck())
+                    if (preExecuteCheck != null &&
+                        !cancellationToken.IsCancellationRequested &&
+                        !await preExecuteCheck(cancellationToken).ConfigureAwait(false))
                     {
                         // Not StopAsync: it waits for this very task to complete.
                         await _cancellationTokenSource.CancelAsync().ConfigureAwait(false);
@@ -121,7 +123,7 @@ internal sealed class TaskSeriesTimer(
                 }
                 catch
                 {
-                    // Ignored
+                    // Ignored: the check logs its own failures
                 }
 
                 if (cancellationToken.IsCancellationRequested)

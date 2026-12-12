@@ -19,7 +19,9 @@ public enum FakeRedisMode
 /// <summary>An in-memory stand-in for one Redis master that can be taken down, hung or wiped.</summary>
 internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) : IRedisInstance
 {
+    private readonly Dictionary<string, long> _counters = new();
     private readonly Dictionary<string, (byte[] Value, long ExpiresAt)> _keys = new();
+    private readonly List<(string Key, Action OnReleased)> _subscribers = [];
     private int _extensions;
 
     public FakeRedisMode Mode { get; set; } = FakeRedisMode.Healthy;
@@ -29,6 +31,24 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
 
     /// <summary>How many times a key was extended.</summary>
     public int Extensions => Volatile.Read(ref _extensions);
+
+    /// <summary>Whether raising a fencing counter fails, while everything else works.</summary>
+    public bool FailFencingCounterRaises { get; set; }
+
+    /// <summary>How many times a fencing counter was raised.</summary>
+    public int RaisedFencingCounters { get; private set; }
+
+    /// <summary>How many are waiting for a key to be released.</summary>
+    public int SubscriberCount
+    {
+        get
+        {
+            lock (_keys)
+            {
+                return _subscribers.Count;
+            }
+        }
+    }
 
     public string Name { get; } = name;
 
@@ -46,6 +66,60 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
             return true;
         }
     );
+
+    public Task<long> TryAcquireWithFencingTokenAsync(string key, string fencingKey, byte[] value, TimeSpan ttl) =>
+        ExecuteAsync(() =>
+            {
+                if (TryGet(key, out _))
+                {
+                    return 0L;
+                }
+
+                _keys[key] = (value, GetExpiry(ttl));
+                _counters[fencingKey] = _counters.GetValueOrDefault(fencingKey) + 1;
+                return _counters[fencingKey];
+            }
+        );
+
+    public Task<bool> RaiseFencingCounterAsync(string fencingKey, long token) => ExecuteAsync(() =>
+        {
+            if (FailFencingCounterRaises)
+            {
+                throw new InvalidOperationException($"{Name} failed to raise the fencing counter.");
+            }
+
+            RaisedFencingCounters++;
+            _counters[fencingKey] = Math.Max(_counters.GetValueOrDefault(fencingKey), token);
+            return true;
+        }
+    );
+
+    public Task<TimeSpan?> GetTimeToLiveAsync(string key) => ExecuteAsync(() =>
+        _keys.TryGetValue(key, out var entry) && TryGet(key, out _) ? TimeSpan.FromSeconds(
+            (double)(entry.ExpiresAt - timeProvider.GetTimestamp()) / timeProvider.TimestampFrequency
+        ) : (TimeSpan?)null
+    );
+
+    public Task<TimeSpan> PingAsync() => ExecuteAsync(() => TimeSpan.FromMilliseconds(1));
+
+    public async Task<IAsyncDisposable> SubscribeToReleasesAsync(string key, Action onReleased)
+    {
+        var subscriber = (key, onReleased);
+        await ExecuteAsync(() =>
+            {
+                _subscribers.Add(subscriber);
+                return true;
+            }
+        );
+        return new Unsubscriber(() =>
+            {
+                lock (_keys)
+                {
+                    _subscribers.Remove(subscriber);
+                }
+            }
+        );
+    }
 
     public Task<bool> TryExtendAsync(string key, byte[] value, TimeSpan ttl) => ExecuteAsync(() =>
         {
@@ -67,9 +141,38 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
                 return true;
             }
 
-            return current.SequenceEqual(value) && _keys.Remove(key);
+            if (!current.SequenceEqual(value) || !_keys.Remove(key))
+            {
+                return false;
+            }
+
+            foreach (var (subscribedKey, onReleased) in _subscribers.ToArray())
+            {
+                if (subscribedKey == key)
+                {
+                    onReleased();
+                }
+            }
+
+            return true;
         }
     );
+
+    public long GetFencingCounter(string fencingKey)
+    {
+        lock (_keys)
+        {
+            return _counters.GetValueOrDefault(fencingKey);
+        }
+    }
+
+    public void SetFencingCounter(string fencingKey, long value)
+    {
+        lock (_keys)
+        {
+            _counters[fencingKey] = value;
+        }
+    }
 
     public bool HasKey(string key)
     {
@@ -118,5 +221,14 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
         _keys.Remove(key);
         value = [];
         return false;
+    }
+
+    private sealed class Unsubscriber(Action unsubscribe) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            unsubscribe();
+            return ValueTask.CompletedTask;
+        }
     }
 }

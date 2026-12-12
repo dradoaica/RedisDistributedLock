@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using RedisDistributedLock.Abstractions;
 using System;
 using System.Threading;
@@ -12,7 +12,8 @@ internal class RenewLeaseCommand(
     IDelayStrategy delayStrategy,
     TimeProvider timeProvider,
     CancellationTokenSource lockLost,
-    ILogger logger
+    ILogger logger,
+    LockMetrics metrics
 ) : ITaskSeriesCommand
 {
     public async Task<TaskSeriesCommandResult> ExecuteAsync(CancellationToken cancellationToken)
@@ -26,7 +27,7 @@ internal class RenewLeaseCommand(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // The lease is cancelled: notify the holder and let the exception propagate to stop the renewal timer
-            LockLostSignal.Signal(lockLost, logger, distributedLock.LockId);
+            LockLostSignal.Signal(lockLost, logger, metrics, distributedLock.LockId);
             throw;
         }
 

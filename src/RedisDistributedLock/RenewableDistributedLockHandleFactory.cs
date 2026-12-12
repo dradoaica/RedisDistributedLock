@@ -13,10 +13,11 @@ internal static class RenewableDistributedLockHandleFactory
         RenewalRetryStrategy retryStrategy,
         IDistributedLockManager distributedLockManager,
         IDistributedLock lockHandle,
-        Func<bool>? preExecuteCheck,
+        Func<CancellationToken, ValueTask<bool>>? preExecuteCheck,
         CancellationTokenSource lockLost,
         TimeProvider timeProvider,
-        ILogger logger
+        ILogger logger,
+        LockMetrics metrics
     )
     {
         // renew the lease when it is halfway to expiring
@@ -34,34 +35,50 @@ internal static class RenewableDistributedLockHandleFactory
             speedupStrategy,
             timeProvider,
             lockLost,
-            logger
+            logger,
+            metrics
         );
         return new TaskSeriesTimer(
             command,
             Task.Delay(normalUpdateInterval, timeProvider),
-            preExecuteCheck == null ? null : () => CheckOrSignalLockLost(
+            preExecuteCheck == null ? null : cancellationToken => CheckOrSignalLockLostAsync(
                 preExecuteCheck,
                 lockLost,
                 logger,
-                lockHandle.LockId
+                metrics,
+                lockHandle.LockId,
+                cancellationToken
             )
         );
     }
 
     // Once the check stops the renewal the lock expires, so the holder must be told just as when a renewal fails
-    private static bool CheckOrSignalLockLost(
-        Func<bool> preExecuteCheck,
+    private static async ValueTask<bool> CheckOrSignalLockLostAsync(
+        Func<CancellationToken, ValueTask<bool>> preExecuteCheck,
         CancellationTokenSource lockLost,
         ILogger logger,
-        string lockId
+        LockMetrics metrics,
+        string lockId,
+        CancellationToken cancellationToken
     )
     {
-        if (preExecuteCheck())
+        bool keepRenewing;
+        try
+        {
+            keepRenewing = await preExecuteCheck(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            Log.PreExecuteCheckFailed(logger, ex, lockId);
+            return true;
+        }
+
+        if (keepRenewing || cancellationToken.IsCancellationRequested)
         {
             return true;
         }
 
-        LockLostSignal.Signal(lockLost, logger, lockId);
+        LockLostSignal.Signal(lockLost, logger, metrics, lockId);
         return false;
     }
 
@@ -75,6 +92,7 @@ internal static class RenewableDistributedLockHandleFactory
         CancellationTokenSource lockLost,
         TimeProvider timeProvider,
         ILogger logger,
+        LockMetrics metrics,
         CancellationToken cancellationToken
     )
     {
@@ -86,13 +104,10 @@ internal static class RenewableDistributedLockHandleFactory
                 var timeUntilExpiry = lockHandle.TimeUntilExpiry;
                 if (timeUntilExpiry <= TimeSpan.Zero)
                 {
-                    logger.LogWarning(
-                        "The distributed lock '{LockId}' expired before it could be renewed.",
-                        lockHandle.LockId
-                    );
+                    Log.ExpiredBeforeRenewal(logger, lockHandle.LockId);
                     // First: a renewal that succeeded from here on would bring back a lock its holder already gave up
                     renewal.Cancel();
-                    LockLostSignal.Signal(lockLost, logger, lockHandle.LockId);
+                    LockLostSignal.Signal(lockLost, logger, metrics, lockHandle.LockId);
                     return;
                 }
 
@@ -110,9 +125,10 @@ internal static class RenewableDistributedLockHandleFactory
         RenewalRetryStrategy retryStrategy,
         IDistributedLockManager distributedLockManager,
         RedisDistributedLockManager.DistributedLock lockHandle,
-        Func<bool>? preExecuteCheck,
+        Func<CancellationToken, ValueTask<bool>>? preExecuteCheck,
         TimeProvider timeProvider,
-        ILogger logger
+        ILogger logger,
+        LockMetrics metrics
     )
     {
         var lockLost = new CancellationTokenSource();
@@ -124,11 +140,20 @@ internal static class RenewableDistributedLockHandleFactory
             preExecuteCheck,
             lockLost,
             timeProvider,
-            logger
+            logger,
+            metrics
         );
         renewal.Start();
         var stopExpiryWatch = new CancellationTokenSource();
-        var expiryWatch = WatchExpiryAsync(lockHandle, renewal, lockLost, timeProvider, logger, stopExpiryWatch.Token);
+        var expiryWatch = WatchExpiryAsync(
+            lockHandle,
+            renewal,
+            lockLost,
+            timeProvider,
+            logger,
+            metrics,
+            stopExpiryWatch.Token
+        );
         return new RenewableDistributedLockHandle(
             lockHandle,
             renewal,

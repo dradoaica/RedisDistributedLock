@@ -5,14 +5,23 @@ updates:
     schedule:
       interval: weekly
     groups:
-      microsoft-extensions:
+      # the runtime dependencies of the packages: their minor and patch updates in one pull request, a major update of
+      # StackExchange.Redis on its own
+      dependencies:
         patterns:
           - Microsoft.Extensions.*
           - Microsoft.Bcl.*
+          - StackExchange.Redis
+        update-types:
+          - minor
+          - patch
       tests:
         patterns:
           - Microsoft.Testing.*
           - xunit*
+      analyzers:
+        patterns:
+          - Microsoft.CodeAnalysis.*
     ignore:
       # stay on the .NET 10 (LTS) line: take its minor/patch updates, not the v11 major
       - dependency-name: "Microsoft.Extensions.*"

@@ -14,6 +14,7 @@
     </Folder>
     <Folder Name="/src/">
         <Project Path="src/RedisDistributedLock/RedisDistributedLock.csproj"/>
+        <Project Path="src/RedisDistributedLock.HealthChecks/RedisDistributedLock.HealthChecks.csproj"/>
     </Folder>
     <Folder Name="/tests/">
         <Project Path="tests/RedisDistributedLock.IntegrationTests/RedisDistributedLock.IntegrationTests.csproj"/>

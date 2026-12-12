@@ -1,7 +1,7 @@
 name: Release
 
-# a published GitHub release (tag e.g. 3.0.0): tests once, then the NuGet package, versioned by the tag; run by hand, a
-# dry run that packs it and publishes nothing
+# a published GitHub release (tag e.g. 3.0.0): tests once, then the NuGet packages, versioned by the tag; run by hand, a
+# dry run that packs them and publishes nothing
 on:
   release:
     types: [ published ]
@@ -15,7 +15,8 @@ on:
 env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
-  PACK_PROJECT: src/RedisDistributedLock/RedisDistributedLock.csproj
+  # every packable project: RedisDistributedLock and RedisDistributedLock.HealthChecks (the tests aren't packable)
+  PACK_PROJECT: RedisDistributedLock.slnx
 
 permissions:
   contents: read
@@ -55,7 +56,7 @@ jobs:
           dotnet pack "${{ env.PACK_PROJECT }}" -c Release -o artifacts/package/release
           -p:Version="${{ steps.version.outputs.version }}"
 
-      # the .nupkg, whose assembly embeds its PDB
+      # the .nupkg files, whose assemblies embed their PDBs
       - name: Push to GitHub Packages
         if: github.event_name == 'release'
         env:

@@ -19,9 +19,27 @@ internal interface IRedisInstance
     /// <returns>True if the key was set, false if it already exists.</returns>
     Task<bool> TryAcquireAsync(string key, byte[] value, TimeSpan ttl);
 
+    /// <summary>Sets the key, if it doesn't exist, and then increments the fencing counter, atomically.</summary>
+    /// <returns>The incremented fencing counter if the key was set, 0 if it already exists.</returns>
+    Task<long> TryAcquireWithFencingTokenAsync(string key, string fencingKey, byte[] value, TimeSpan ttl);
+
+    /// <summary>Raises the fencing counter to the token, unless it is already at least that high.</summary>
+    /// <returns>True.</returns>
+    Task<bool> RaiseFencingCounterAsync(string fencingKey, long token);
+
     /// <returns>True if the key was extended, false if it no longer exists or holds another value.</returns>
     Task<bool> TryExtendAsync(string key, byte[] value, TimeSpan ttl);
 
+    /// <summary>Deletes the key if it holds the value, and then lets those waiting for the key know.</summary>
     /// <returns>True if the key was deleted or didn't exist, false if it holds another value.</returns>
     Task<bool> TryReleaseAsync(string key, byte[] value);
+
+    /// <returns>How long the key still lives, or null if it doesn't exist.</returns>
+    Task<TimeSpan?> GetTimeToLiveAsync(string key);
+
+    /// <returns>The round-trip time.</returns>
+    Task<TimeSpan> PingAsync();
+
+    /// <summary>Calls <paramref name="onReleased" /> whenever the key is released, until the result is disposed of.</summary>
+    Task<IAsyncDisposable> SubscribeToReleasesAsync(string key, Action onReleased);
 }

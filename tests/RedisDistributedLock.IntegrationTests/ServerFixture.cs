@@ -61,14 +61,21 @@ public abstract class ServerFixture(
 
     public ValueTask DisposeAsync() => default;
 
-    public RedisDistributedLockManager CreateManager(params string[] extraConnectionStrings) => new(
-        Options.Create(
-            new RedisDistributedLockOptions
-            {
-                RedisConnectionStrings = [.. ConnectionStrings, .. extraConnectionStrings,],
-            }
-        )
-    );
+    public RedisDistributedLockManager CreateManager(params string[] extraConnectionStrings) =>
+        CreateManager(null, extraConnectionStrings);
+
+    public RedisDistributedLockManager CreateManager(
+        Action<RedisDistributedLockOptions>? configure,
+        params string[] extraConnectionStrings
+    )
+    {
+        var options = new RedisDistributedLockOptions
+        {
+            RedisConnectionStrings = [.. ConnectionStrings, .. extraConnectionStrings,],
+        };
+        configure?.Invoke(options);
+        return new RedisDistributedLockManager(Options.Create(options));
+    }
 
     public void SkipIfUnavailable()
     {

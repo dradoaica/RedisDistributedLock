@@ -21,6 +21,31 @@ public interface IDistributedLockManager
     /// <remarks>The lock isn't renewed: it expires after <paramref name="lockPeriod" /> unless the caller renews it.</remarks>
     Task<IDistributedLock?> TryLockAsync(string lockId, TimeSpan lockPeriod, CancellationToken cancellationToken);
 
+    /// <summary>Try to acquire a lock specified by lockId, waiting up to <paramref name="waitTimeout" /> while it is held.</summary>
+    /// <param name="lockId">The name of the lock.</param>
+    /// <param name="lockPeriod">The length of the lease to acquire.</param>
+    /// <param name="waitTimeout">
+    ///     How long to wait for the lock while someone else holds it. Zero tries only briefly, as
+    ///     <see cref="TryLockAsync(string, TimeSpan, CancellationToken)" /> does; <see cref="Timeout.InfiniteTimeSpan" />
+    ///     waits until the lock is acquired or <paramref name="cancellationToken" /> is canceled.
+    /// </param>
+    /// <param name="cancellationToken"></param>
+    /// <returns>Null if the lock couldn't be acquired within <paramref name="waitTimeout" />.</returns>
+    /// <remarks>
+    ///     The default implementation polls <see cref="TryLockAsync(string, TimeSpan, CancellationToken)" /> with a
+    ///     growing delay.
+    /// </remarks>
+    Task<IDistributedLock?> TryLockAsync(
+        string lockId,
+        TimeSpan lockPeriod,
+        TimeSpan waitTimeout,
+        CancellationToken cancellationToken
+    ) => DistributedLockManagerDefaults.WaitAsync(
+        () => TryLockAsync(lockId, lockPeriod, cancellationToken),
+        waitTimeout,
+        cancellationToken
+    );
+
     /// <summary>Try create a renewable lock handle specified by lockId.</summary>
     /// <param name="lockId">The name of the lock. </param>
     /// <param name="lockPeriod">
@@ -48,6 +73,40 @@ public interface IDistributedLockManager
         Func<bool>? preExecuteCheck,
         CancellationToken cancellationToken
     );
+
+    /// <summary>Try create a renewable lock handle specified by lockId.</summary>
+    /// <param name="lockId">The name of the lock.</param>
+    /// <param name="lockPeriod">The length of the lease to acquire.</param>
+    /// <param name="options">How the lock is acquired and renewed; null for the defaults.</param>
+    /// <param name="cancellationToken"></param>
+    /// <returns>Null if the lock couldn't be acquired, within <see cref="RenewableLockOptions.WaitTimeout" /> if it is set.</returns>
+    /// <remarks>
+    ///     Dispose of the handle to stop the renewal and release the lock. The default implementation calls the overload
+    ///     with a synchronous pre-execute check, which then blocks on <see cref="RenewableLockOptions.PreExecuteCheck" />.
+    /// </remarks>
+    Task<IRenewableDistributedLockHandle?> TryCreateRenewableLockHandleAsync(
+        string lockId,
+        TimeSpan lockPeriod,
+        RenewableLockOptions? options,
+        CancellationToken cancellationToken
+    ) => DistributedLockManagerDefaults.TryCreateRenewableLockHandleAsync(
+        this,
+        lockId,
+        lockPeriod,
+        options ?? new RenewableLockOptions(),
+        cancellationToken
+    );
+
+    /// <summary>How long the lock specified by lockId is still held by anyone, unless it is renewed.</summary>
+    /// <param name="lockId">The name of the lock.</param>
+    /// <param name="cancellationToken"></param>
+    /// <returns>Null if the lock isn't held, as far as the reachable instances tell.</returns>
+    /// <remarks>
+    ///     For diagnostics: the answer can be out of date by the time it arrives. The default implementation throws
+    ///     <see cref="NotSupportedException" />.
+    /// </remarks>
+    Task<TimeSpan?> GetLockTimeToLiveAsync(string lockId, CancellationToken cancellationToken) =>
+        throw new NotSupportedException($"{GetType().Name} can't tell whether a lock is held.");
 
     /// <summary>Called by the client to renew the lease.</summary>
     /// <param name="lockHandle"></param>

@@ -22,7 +22,8 @@ dotnet restore
 dotnet build -c Release
 ```
 
-The library targets `net10.0`.
+The libraries (`src/RedisDistributedLock` and the health check, `src/RedisDistributedLock.HealthChecks`) target
+`net10.0`.
 
 ### Testing
 
@@ -141,6 +142,12 @@ Please open an [issue](https://github.com/dradoaica/RedisDistributedLock/issues/
   Release workflow runs the tests, packs the project with the version of the release's tag (e.g. `3.0.0`) and pushes it
   to GitHub Packages (and to nuget.org, when a `NUGET_API_KEY` secret is set).
 - Update `README.md` when you change public APIs or behavior.
+- Record public API changes in `PublicAPI.Unshipped.txt` next to the project: the
+  [public API analyzer](https://github.com/dotnet/roslyn/blob/main/src/RoslynAnalyzers/PublicApiAnalyzers/PublicApiAnalyzers.Help.md)
+  fails the build for a public member that isn't listed (RS0016) or a listed one that is gone (RS0017), so that a minor
+  version can't break the API by accident. Rider and Visual Studio offer to add the line; the analyzer's message quotes
+  it too. When a version is released, its lines move to `PublicAPI.Shipped.txt`. A member added to a public interface
+  needs a default implementation, so that other implementations of the interface keep compiling.
 
 ## Contribution Principles
 
@@ -149,12 +156,12 @@ Please open an [issue](https://github.com/dradoaica/RedisDistributedLock/issues/
   majority quorum, validity time accounting for elapsed time and clock drift, and lock ownership checked atomically in
   Lua scripts. Please explain in the PR why the change is safe, including failure scenarios (Redis instance down,
   network partition, slow responses).
-- **Backward compatibility**: The public API (`IDistributedLockManager`, `IDistributedLock`,
-  `IRenewableDistributedLockHandle`, `RenewalRetryStrategy`, `RedisDistributedLockManager`,
-  `RedisDistributedLockOptions`, `AddRedisDistributedLock`, `DistributedLockLostException`) is used by downstream
+- **Backward compatibility**: The public API (listed in the `PublicAPI.*.txt` files) is used by downstream
   applications. Avoid breaking changes; if one is necessary, call it out clearly.
 - **Minimal dependencies**: The library intentionally depends only on StackExchange.Redis and the
-  Microsoft.Extensions abstractions. New dependencies need a strong justification.
+  Microsoft.Extensions abstractions (and Options.ConfigurationExtensions, for binding from configuration). New
+  dependencies need a strong justification; integrations with other frameworks belong in packages of their own, as the
+  health check does.
 - **Reliability**: We welcome improvements to error handling, retry/backoff behavior, and lease renewal. Describe the
   scenario that motivated the change and how you verified it.
 - **Performance**: Include before/after measurements (e.g. BenchmarkDotNet) for performance changes. Optimizations

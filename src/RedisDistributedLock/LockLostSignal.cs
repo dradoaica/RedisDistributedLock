@@ -11,19 +11,21 @@ internal static class LockLostSignal
     ///     throws must neither keep the renewal going nor keep the handle from being disposed of, so its exception is only
     ///     logged.
     /// </summary>
-    public static void Signal(CancellationTokenSource lockLost, ILogger logger, string lockId)
+    public static void Signal(CancellationTokenSource lockLost, ILogger logger, LockMetrics metrics, string lockId)
     {
+        if (lockLost.IsCancellationRequested)
+        {
+            return;
+        }
+
+        metrics.RecordLoss();
         try
         {
             lockLost.Cancel();
         }
         catch (AggregateException ex)
         {
-            logger.LogWarning(
-                ex,
-                "A callback registered on LockLost of the distributed lock '{LockId}' threw.",
-                lockId
-            );
+            Log.LockLostCallbackFailed(logger, ex, lockId);
         }
     }
 }

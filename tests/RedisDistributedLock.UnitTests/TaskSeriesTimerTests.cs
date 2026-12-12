@@ -45,7 +45,7 @@ public class TaskSeriesTimerTests
     public async Task Timer_WhenThePreExecuteCheckFails_StopsWithoutExecuting_AndCanStillBeStopped()
     {
         var command = new CountingCommand(TimeSpan.FromMilliseconds(10));
-        using var timer = new TaskSeriesTimer(command, Task.CompletedTask, () => false);
+        using var timer = new TaskSeriesTimer(command, Task.CompletedTask, _ => ValueTask.FromResult(false));
 
         timer.Start();
         await Task.Delay(100, TestCancelled);

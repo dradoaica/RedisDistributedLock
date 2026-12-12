@@ -1,5 +1,6 @@
 using RedisDistributedLock.Abstractions;
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -216,6 +217,131 @@ public abstract class IntegrationTests(ServerFixture server)
         Assert.NotNull(acquired);
         Assert.True(await manager.RenewAsync(acquired, TestCancelled));
         await manager.ReleaseLockAsync(acquired, TestCancelled);
+    }
+
+    [Fact]
+    public async Task Lock_WaitingForAnotherManager_IsToldWhenItReleases()
+    {
+        server.SkipIfUnavailable();
+        await using var first = server.CreateManager();
+        await using var second = server.CreateManager();
+        var lockId = NewLockId();
+        var held = await first.TryLockAsync(lockId, LongPeriod, TestCancelled);
+        Assert.NotNull(held);
+
+        var waiting = second.TryLockAsync(lockId, LongPeriod, TimeSpan.FromSeconds(20), TestCancelled);
+        // Long enough for the waiter to try again only every 0.5 to 1 seconds
+        await Task.Delay(TimeSpan.FromSeconds(3), TestCancelled);
+        Assert.False(waiting.IsCompleted);
+        await first.ReleaseLockAsync(held, TestCancelled);
+        var released = Stopwatch.StartNew();
+
+        await using var acquired = await waiting;
+
+        Assert.NotNull(acquired);
+        // Sooner than its next attempt: it was told by pub/sub
+        Assert.InRange(released.Elapsed, TimeSpan.Zero, TimeSpan.FromMilliseconds(400));
+    }
+
+    [Fact]
+    public async Task Lock_WaitingForALockThatExpires_GetsIt()
+    {
+        server.SkipIfUnavailable();
+        await using var first = server.CreateManager();
+        await using var second = server.CreateManager();
+        var lockId = NewLockId();
+        Assert.NotNull(await first.TryLockAsync(lockId, TimeSpan.FromSeconds(1), TestCancelled));
+
+        await using var acquired = await second.TryLockAsync(
+            lockId,
+            LongPeriod,
+            TimeSpan.FromSeconds(10),
+            TestCancelled
+        );
+
+        Assert.NotNull(acquired);
+    }
+
+    [Fact]
+    public async Task Lock_DisposedOf_IsReleased()
+    {
+        server.SkipIfUnavailable();
+        await using var first = server.CreateManager();
+        await using var second = server.CreateManager();
+        var lockId = NewLockId();
+
+        await using (var acquired = await first.TryLockAsync(lockId, LongPeriod, TestCancelled))
+        {
+            Assert.NotNull(acquired);
+            Assert.True(await second.IsLockedAsync(lockId, TestCancelled));
+        }
+
+        Assert.False(await second.IsLockedAsync(lockId, TestCancelled));
+    }
+
+    [Fact]
+    public async Task FencingTokens_GrowAcrossManagers()
+    {
+        server.SkipIfUnavailable();
+        await using var first = server.CreateManager(options => options.EnableFencingTokens = true);
+        await using var second = server.CreateManager(options => options.EnableFencingTokens = true);
+        var lockId = NewLockId();
+
+        long previous = 0;
+        for (var i = 0; i < 6; i++)
+        {
+            var manager = i % 2 == 0 ? first : second;
+            await using var acquired = await manager.TryLockAsync(lockId, LongPeriod, TestCancelled);
+            Assert.NotNull(acquired);
+            Assert.True(acquired.FencingToken > previous, $"{acquired.FencingToken} after {previous}");
+            previous = acquired.FencingToken!.Value;
+        }
+
+        // Held: no token, and the counter didn't move
+        var holder = await first.TryLockAsync(lockId, LongPeriod, TestCancelled);
+        Assert.NotNull(holder);
+        Assert.Null(await second.TryLockAsync(lockId, LongPeriod, TestCancelled));
+        await holder.DisposeAsync();
+        await using var next = await second.TryLockAsync(lockId, LongPeriod, TestCancelled);
+        Assert.Equal(holder.FencingToken + 1, next?.FencingToken);
+    }
+
+    [Fact]
+    public async Task GetLockTimeToLive_TellsHowLongTheLockIsHeld()
+    {
+        server.SkipIfUnavailable();
+        await using var manager = server.CreateManager();
+        var lockId = NewLockId();
+        Assert.Null(await manager.GetLockTimeToLiveAsync(lockId, TestCancelled));
+
+        var acquired = await manager.TryLockAsync(lockId, LongPeriod, TestCancelled);
+        Assert.NotNull(acquired);
+
+        Assert.InRange(
+            (await manager.GetLockTimeToLiveAsync(lockId, TestCancelled))!.Value,
+            LongPeriod - TimeSpan.FromSeconds(5),
+            LongPeriod
+        );
+        await manager.ReleaseLockAsync(acquired, TestCancelled);
+        Assert.Null(await manager.GetLockTimeToLiveAsync(lockId, TestCancelled));
+    }
+
+    [Fact]
+    public async Task GetMastersStatus_TellsWhichMastersAnswer()
+    {
+        server.SkipIfUnavailable();
+        await using var manager = server.CreateManager(
+            options => options.InstanceTimeout = TimeSpan.FromSeconds(1),
+            "localhost:1,connectTimeout=500,name=unreachable"
+        );
+
+        var status = await manager.GetMastersStatusAsync(TestCancelled);
+
+        Assert.Equal(server.ConnectionStrings.Count + 1, status.Masters.Count);
+        Assert.Equal(server.ConnectionStrings.Count, status.ReachableCount);
+        Assert.False(status.Masters[^1].IsReachable);
+        Assert.All(status.Masters.SkipLast(1), master => Assert.NotNull(master.RoundTripTime));
+        Assert.Equal(status.ReachableCount >= status.Quorum, status.HasQuorum);
     }
 }
 

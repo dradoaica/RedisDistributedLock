@@ -5,6 +5,8 @@ using RedisDistributedLock.Abstractions;
 using StackExchange.Redis;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,35 +22,44 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
 {
     private readonly string _lockPrefix;
     private readonly ILogger _logger;
+    private readonly LockMetrics _metrics;
     private readonly List<Task<IConnectionMultiplexer>> _ownedMultiplexers = [];
     private readonly RedLock _redLock;
+    private readonly TimeSpan _retryDelay;
     private readonly TimeProvider _timeProvider;
     private int _disposed;
 
-    /// <summary>Creates a lock manager that doesn't log.</summary>
-    /// <exception cref="OptionsValidationException">The options are invalid.</exception>
-    // Two constructors rather than an optional parameter: code compiled against the one without a logger keeps working
-    // ReSharper disable IntroduceOptionalParameters.Global
-    public RedisDistributedLockManager(IOptions<RedisDistributedLockOptions> redisDistributedLockOptions)
-        : this(redisDistributedLockOptions, null)
-    {
-    }
-    // ReSharper restore IntroduceOptionalParameters.Global
-
     /// <summary>
-    ///     Creates a lock manager. The connections to the masters given by connection strings are opened in the
-    ///     background, so this doesn't wait for them.
+    ///     Creates a lock manager that records its metrics on a meter from <paramref name="meterFactory" />. The
+    ///     connections to the masters given by connection strings are opened in the background, so this doesn't wait for them.
     /// </summary>
     /// <exception cref="OptionsValidationException">The options are invalid.</exception>
+    // Public API: for callers that create the lock manager themselves, which nothing in this solution does
+    // ReSharper disable once MemberCanBePrivate.Global
     public RedisDistributedLockManager(
         IOptions<RedisDistributedLockOptions> redisDistributedLockOptions,
-        ILogger<RedisDistributedLockManager>? logger
+        ILogger<RedisDistributedLockManager>? logger,
+        IMeterFactory? meterFactory
+    )
+        : this(redisDistributedLockOptions.Value, logger, meterFactory, null)
+    {
+    }
+
+    /// <param name="options">The options.</param>
+    /// <param name="logger">The logger, if any.</param>
+    /// <param name="meterFactory">Creates the meter, if any.</param>
+    /// <param name="name">The name the lock manager was registered with, if any, for its metrics and traces.</param>
+    internal RedisDistributedLockManager(
+        RedisDistributedLockOptions options,
+        ILogger? logger,
+        IMeterFactory? meterFactory,
+        string? name
     )
     {
-        var options = redisDistributedLockOptions.Value;
         RedisDistributedLockOptionsValidator.ThrowIfInvalid(options);
-        _logger = logger ?? (ILogger)NullLogger.Instance;
+        _logger = logger ?? NullLogger.Instance;
         _lockPrefix = options.LockPrefix;
+        _retryDelay = options.RetryDelay;
         _timeProvider = options.TimeProvider;
 
         var redisInstances = new List<IRedisInstance>();
@@ -71,19 +82,24 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
         }
 
         redisInstances.AddRange(options.ConnectionMultiplexers.Select(multiplexer => new RedisInstance(multiplexer)));
-        _redLock = new RedLock(redisInstances, options, _logger);
+        _metrics = new LockMetrics(meterFactory, name);
+        _redLock = new RedLock(redisInstances, options, _logger, this);
     }
 
     internal RedisDistributedLockManager(
         IReadOnlyList<IRedisInstance> redisInstances,
         RedisDistributedLockOptions options,
-        ILogger? logger = null
+        ILogger? logger = null,
+        IMeterFactory? meterFactory = null,
+        string? name = null
     )
     {
         _logger = logger ?? NullLogger.Instance;
         _lockPrefix = options.LockPrefix;
+        _retryDelay = options.RetryDelay;
         _timeProvider = options.TimeProvider;
-        _redLock = new RedLock(redisInstances, options, _logger);
+        _metrics = new LockMetrics(meterFactory, name);
+        _redLock = new RedLock(redisInstances, options, _logger, this);
     }
 
     /// <summary>
@@ -109,6 +125,9 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
             }
         }
 
+        // ReSharper disable once ConditionalAccessQualifierIsNonNullableAccordingToAPIContract
+        // Null when the constructor failed before creating it
+        _metrics?.Dispose();
         GC.SuppressFinalize(this);
     }
 
@@ -145,28 +164,173 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
             );
         }
 
+        // ReSharper disable once ConditionalAccessQualifierIsNonNullableAccordingToAPIContract
+        // Null when the constructor failed before creating it
+        _metrics?.Dispose();
         GC.SuppressFinalize(this);
     }
 
     /// <inheritdoc />
+    public Task<IDistributedLock?> TryLockAsync(
+        string lockId,
+        TimeSpan lockPeriod,
+        CancellationToken cancellationToken
+    ) => TryLockAsync(lockId, lockPeriod, TimeSpan.Zero, cancellationToken);
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     Those waiting are told when the lock is released, by Redis pub/sub, and otherwise try again at most a second
+    ///     later, e.g. to find a lock that expired. A master that doesn't answer can make it return up to one
+    ///     <see cref="RedisDistributedLockOptions.InstanceTimeout" /> after <paramref name="waitTimeout" />.
+    /// </remarks>
     public async Task<IDistributedLock?> TryLockAsync(
         string lockId,
         TimeSpan lockPeriod,
+        TimeSpan waitTimeout,
         CancellationToken cancellationToken
     )
     {
         ThrowIfDisposed();
         ValidateLock(lockId, lockPeriod);
-        return await _redLock.LockAsync(lockId, GetKey(lockId), lockPeriod, cancellationToken).ConfigureAwait(false);
+        DistributedLockManagerDefaults.ValidateWaitTimeout(waitTimeout, nameof(waitTimeout));
+        return await AcquireAsync(lockId, lockPeriod, waitTimeout, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public async Task<IRenewableDistributedLockHandle?> TryCreateRenewableLockHandleAsync(
+    public Task<IRenewableDistributedLockHandle?> TryCreateRenewableLockHandleAsync(
         string lockId,
         TimeSpan lockPeriod,
         TimeSpan leasePeriod,
         RenewalRetryStrategy retryStrategy,
         Func<bool>? preExecuteCheck,
+        CancellationToken cancellationToken
+    ) => CreateRenewableLockHandleAsync(
+        lockId,
+        lockPeriod,
+        leasePeriod,
+        retryStrategy,
+        preExecuteCheck == null ? null : _ => ValueTask.FromResult(preExecuteCheck()),
+        TimeSpan.Zero,
+        cancellationToken
+    );
+
+    /// <inheritdoc />
+    public Task<IRenewableDistributedLockHandle?> TryCreateRenewableLockHandleAsync(
+        string lockId,
+        TimeSpan lockPeriod,
+        RenewableLockOptions? options,
+        CancellationToken cancellationToken
+    )
+    {
+        options ??= new RenewableLockOptions();
+        return CreateRenewableLockHandleAsync(
+            lockId,
+            lockPeriod,
+            options.LeasePeriod ?? lockPeriod,
+            options.RetryStrategy,
+            options.PreExecuteCheck,
+            options.WaitTimeout,
+            cancellationToken
+        );
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     The lock is held when a majority of the masters hold its key; the time is until fewer of them will. Masters
+    ///     that don't answer count as not holding it.
+    /// </remarks>
+    public async Task<TimeSpan?> GetLockTimeToLiveAsync(string lockId, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        if (string.IsNullOrEmpty(lockId))
+        {
+            throw new ArgumentException("The lock id must not be null or empty.", nameof(lockId));
+        }
+
+        return await _redLock.GetTimeToLiveAsync(GetKey(lockId)).WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task ReleaseLockAsync(IDistributedLock lockHandle, CancellationToken cancellationToken)
+    {
+        var entry = GetEntry(lockHandle);
+        // Before unlocking, so a renewal that finds the key gone doesn't report the lock as lost
+        entry.MarkReleased();
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            // The connections are gone; the lock expires by itself
+            return;
+        }
+
+        using var activity = _metrics.StartActivity("Release", entry.LockId);
+        try
+        {
+            await _redLock.UnlockAsync(entry, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The lock expires by itself
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            Log.ReleaseFailed(_logger, ex, entry.LockId);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> RenewAsync(IDistributedLock lockHandle, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        var entry = GetEntry(lockHandle);
+        if (entry.IsReleased)
+        {
+            // Nothing left to renew or to lose; a renewal timer that is still running just idles
+            return true;
+        }
+
+        using var activity = _metrics.StartActivity("Renew", entry.LockId);
+        var result = await _redLock.ExtendAsync(entry, cancellationToken).ConfigureAwait(false);
+        if (result == ExtendResult.Extended || entry.IsReleased)
+        {
+            RecordRenewal(activity, "extended");
+            return true;
+        }
+
+        // Either a quorum can no longer be reached, or we failed to extend the lock before it expired
+        if (result == ExtendResult.Lost || entry.IsExpired)
+        {
+            RecordRenewal(activity, "lost");
+            Log.LockLost(_logger, entry.LockId);
+            // Don't keep the instances that still hold our value locked until they expire
+            await _redLock.UnlockOnceAsync(entry).ConfigureAwait(false);
+            throw new DistributedLockLostException(entry.LockId);
+        }
+
+        RecordRenewal(activity, "failed");
+        return false;
+    }
+
+    /// <summary>
+    ///     Pings every master, e.g. for a health check. A master that doesn't answer within
+    ///     <see cref="RedisDistributedLockOptions.InstanceTimeout" /> (5 seconds if it isn't set) counts as unreachable.
+    /// </summary>
+    public async Task<RedisMastersStatus> GetMastersStatusAsync(CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        return await _redLock.GetMastersStatusAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private void RecordRenewal(Activity? activity, string result)
+    {
+        _metrics.RecordRenewal(result);
+        activity?.SetTag(LockMetrics.ResultTag, result);
+    }
+
+    private async Task<IRenewableDistributedLockHandle?> CreateRenewableLockHandleAsync(
+        string lockId,
+        TimeSpan lockPeriod,
+        TimeSpan leasePeriod,
+        RenewalRetryStrategy retryStrategy,
+        Func<CancellationToken, ValueTask<bool>>? preExecuteCheck,
+        TimeSpan waitTimeout,
         CancellationToken cancellationToken
     )
     {
@@ -186,7 +350,8 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
             );
         }
 
-        var distributedLock = await _redLock.LockAsync(lockId, GetKey(lockId), lockPeriod, cancellationToken)
+        DistributedLockManagerDefaults.ValidateWaitTimeout(waitTimeout, nameof(waitTimeout));
+        var distributedLock = await AcquireAsync(lockId, lockPeriod, waitTimeout, cancellationToken)
             .ConfigureAwait(false);
         if (distributedLock == null)
         {
@@ -200,60 +365,102 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
             distributedLock,
             preExecuteCheck,
             _timeProvider,
-            _logger
+            _logger,
+            _metrics
         );
     }
 
-    /// <inheritdoc />
-    public async Task ReleaseLockAsync(IDistributedLock lockHandle, CancellationToken cancellationToken)
+    private async Task<DistributedLock?> AcquireAsync(
+        string lockId,
+        TimeSpan lockPeriod,
+        TimeSpan waitTimeout,
+        CancellationToken cancellationToken
+    )
     {
-        var entry = GetEntry(lockHandle);
-        // Before unlocking, so a renewal that finds the key gone doesn't report the lock as lost
-        entry.MarkReleased();
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            // The connections are gone; the lock expires by itself
-            return;
-        }
-
-        try
-        {
-            await _redLock.UnlockAsync(entry, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // The lock expires by itself
-            _logger.LogWarning(ex, "Failed to release the distributed lock '{LockId}'.", entry.LockId);
-        }
+        using var activity = _metrics.StartActivity("Acquire", lockId);
+        var started = _timeProvider.GetTimestamp();
+        var key = GetKey(lockId);
+        var acquired = waitTimeout == TimeSpan.Zero
+            ? await _redLock.LockAsync(lockId, key, lockPeriod, null, cancellationToken).ConfigureAwait(false)
+            : await WaitForLockAsync(lockId, key, lockPeriod, waitTimeout, cancellationToken).ConfigureAwait(false);
+        _metrics.RecordAcquisition(acquired != null, _timeProvider.GetElapsedTime(started));
+        activity?.SetTag(LockMetrics.ResultTag, acquired != null ? "acquired" : "not_acquired");
+        return acquired;
     }
 
-    /// <inheritdoc />
-    public async Task<bool> RenewAsync(IDistributedLock lockHandle, CancellationToken cancellationToken)
+    private async Task<DistributedLock?> WaitForLockAsync(
+        string lockId,
+        string key,
+        TimeSpan lockPeriod,
+        TimeSpan waitTimeout,
+        CancellationToken cancellationToken
+    )
     {
-        ThrowIfDisposed();
-        var entry = GetEntry(lockHandle);
-        if (entry.IsReleased)
+        var started = _timeProvider.GetTimestamp();
+        var delay = DistributedLockManagerDefaults.InitialDelay(_retryDelay);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IAsyncDisposable? subscription = null;
+        try
         {
-            // Nothing left to renew or to lose; a renewal timer that is still running just idles
-            return true;
-        }
+            while (true)
+            {
+                // Before the attempt, so that a release during the attempt isn't missed
+                Volatile.Write(
+                    ref released,
+                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                );
+                // Each attempt is a single round: this loop is the retry
+                var acquired = await _redLock.LockAsync(lockId, key, lockPeriod, 0, cancellationToken)
+                    .ConfigureAwait(false);
+                if (acquired != null)
+                {
+                    return acquired;
+                }
 
-        var result = await _redLock.ExtendAsync(entry, cancellationToken).ConfigureAwait(false);
-        if (result == ExtendResult.Extended || entry.IsReleased)
+                TimeSpan? remaining = waitTimeout == Timeout.InfiniteTimeSpan ? null
+                    : waitTimeout - _timeProvider.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    return null;
+                }
+
+                if (subscription == null)
+                {
+                    // Only once the lock turned out to be held, so that acquiring a free lock costs nothing more; then at
+                    // once another attempt, for a release that came before the subscription
+                    subscription = await _redLock.SubscribeToReleasesAsync(
+                            key,
+                            lockPeriod,
+                            remaining,
+                            // The signal of the current attempt, which each attempt replaces on purpose
+                            // ReSharper disable once AccessToModifiedClosure
+                            () => Volatile.Read(ref released).TrySetResult()
+                        )
+                        .ConfigureAwait(false);
+                    continue;
+                }
+
+                using var stopDelay = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                await Task.WhenAny(
+                        Task.Delay(
+                            DistributedLockManagerDefaults.NextDelay(ref delay, remaining),
+                            _timeProvider,
+                            stopDelay.Token
+                        ),
+                        Volatile.Read(ref released).Task
+                    )
+                    .ConfigureAwait(false);
+                await stopDelay.CancelAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+        finally
         {
-            return true;
+            if (subscription != null)
+            {
+                await subscription.DisposeAsync().ConfigureAwait(false);
+            }
         }
-
-        // Either a quorum can no longer be reached, or we failed to extend the lock before it expired
-        if (result == ExtendResult.Lost || entry.IsExpired)
-        {
-            _logger.LogWarning("The distributed lock '{LockId}' was lost.", entry.LockId);
-            // Don't keep the instances that still hold our value locked until they expire
-            await _redLock.UnlockOnceAsync(entry).ConfigureAwait(false);
-            throw new DistributedLockLostException(entry.LockId);
-        }
-
-        return false;
     }
 
     // It is the precondition check
@@ -308,6 +515,18 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
         return configuration;
     }
 
+    /// <summary>
+    ///     The key of the fencing counter, in the same hash slot as the lock key so that a script can use both on a Redis
+    ///     Cluster: the lock key's own hash tag if it has one, otherwise the whole lock key as the hash tag.
+    /// </summary>
+    internal static string GetFencingKey(string key)
+    {
+        var open = key.IndexOf('{');
+        var close = open < 0 ? -1 : key.IndexOf('}', open + 1);
+        // A key with a '}' but no hash tag can't be wrapped in one; outside a cluster that doesn't matter
+        return close > open + 1 || key.Contains('}') ? $"{key}:fencing" : $"{{{key}}}:fencing";
+    }
+
     private async Task<IConnectionMultiplexer> ConnectAsync(ConfigurationOptions configuration)
     {
         try
@@ -316,9 +535,9 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(
+            Log.ConnectFailed(
+                _logger,
                 ex,
-                "Failed to connect to Redis instance {Instance}; it counts as unreachable.",
                 string.Join(",", configuration.EndPoints.Select(endPoint => endPoint.ToString()))
             );
             throw;
@@ -348,7 +567,9 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
         byte[] value,
         TimeSpan ttl,
         TimeProvider timeProvider,
-        TimeSpan validity
+        TimeSpan validity,
+        long? fencingToken,
+        RedisDistributedLockManager owner
     ) : IDistributedLock
     {
         private int _released;
@@ -382,6 +603,16 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
 
         public bool IsValid => !IsReleased && !IsExpired;
 
+        public long? FencingToken { get; } = fencingToken;
+
+        public async ValueTask DisposeAsync()
+        {
+            if (!IsReleased)
+            {
+                await owner.ReleaseLockAsync(this, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+
         public void MarkReleased() => Volatile.Write(ref _released, 1);
 
         /// <summary>The lock can no longer be assumed to be held once this validity time has passed.</summary>
@@ -395,10 +626,13 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
     private sealed class RedLock(
         IReadOnlyList<IRedisInstance> redisMasters,
         RedisDistributedLockOptions options,
-        ILogger logger
+        ILogger logger,
+        RedisDistributedLockManager owner
     )
     {
         private const double ClockDriftFactor = 0.01;
+        private static readonly TimeSpan DefaultQueryTimeout = TimeSpan.FromSeconds(5);
+        private readonly bool _fencingTokens = options.EnableFencingTokens;
         private readonly TimeSpan? _instanceTimeout = options.InstanceTimeout;
         private readonly int _retryCount = options.RetryCount;
         private readonly int _retryDelayMsec = (int)options.RetryDelay.TotalMilliseconds;
@@ -410,6 +644,9 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
         private volatile bool _mastersVerified;
 
         private int Quorum => (redisMasters.Count / 2) + 1;
+
+        /// <summary>For queries, which aren't bound to a lock period.</summary>
+        private TimeSpan QueryTimeout => _instanceTimeout ?? DefaultQueryTimeout;
 
         private static byte[] CreateUniqueLockId() => Guid.NewGuid().ToByteArray();
 
@@ -461,11 +698,7 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
                             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                             TaskScheduler.Default
                         );
-                        logger.LogDebug(
-                            "Redis instance {Instance} didn't answer within {Timeout} ms.",
-                            redis.Name,
-                            timeout.TotalMilliseconds
-                        );
+                        Log.InstanceTimedOut(logger, redis.Name, timeout.TotalMilliseconds);
                         return (false, default!);
                     }
 
@@ -476,21 +709,22 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
             }
             catch (Exception ex)
             {
-                logger.LogDebug(ex, "Redis instance {Instance} failed.", redis.Name);
+                Log.InstanceFailed(logger, ex, redis.Name);
                 return (false, default!);
             }
         }
 
+        /// <returns>For each instance whether it answered in time, and if so its answer.</returns>
+        private Task<(bool Answered, T Answer)[]> ExecuteOnAllAsync<T>(
+            Func<IRedisInstance, Task<T>> operation,
+            TimeSpan timeout
+        ) => Task.WhenAll(redisMasters.Select(redis => ExecuteAsync(redis, operation, timeout)));
+
         /// <returns>For each instance its answer, or null if it failed or didn't answer in time.</returns>
-        private Task<bool?[]> ExecuteOnAllAsync(Func<IRedisInstance, Task<bool>> operation, TimeSpan timeout) =>
-            Task.WhenAll(
-                redisMasters.Select(async redis =>
-                    {
-                        var (answered, answer) = await ExecuteAsync(redis, operation, timeout).ConfigureAwait(false);
-                        return answered ? answer : (bool?)null;
-                    }
-                )
-            );
+        private async Task<bool?[]> ExecuteOnAllAsync(Func<IRedisInstance, Task<bool>> operation, TimeSpan timeout) =>
+            (await ExecuteOnAllAsync<bool>(operation, timeout).ConfigureAwait(false))
+            .Select(result => result.Answered ? result.Answer : (bool?)null)
+            .ToArray();
 
         private Task<bool?[]> UnlockInstancesAsync(string key, byte[] value, TimeSpan timeout) =>
             ExecuteOnAllAsync(redis => redis.TryReleaseAsync(key, value), timeout);
@@ -524,10 +758,7 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
 
                             if (ids.Count == 0)
                             {
-                                logger.LogWarning(
-                                    "Redis instance {Instance} doesn't report its run id, so it can't be checked that it is configured only once.",
-                                    redis.Name
-                                );
+                                Log.RunIdUnknown(logger, redis.Name);
                             }
 
                             Volatile.Write(ref _serverIds[index], ids);
@@ -553,10 +784,65 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
             _mastersVerified = known.All(ids => ids != null);
         }
 
+        /// <summary>One round of acquiring the lock on every instance.</summary>
+        /// <returns>Whether a majority granted it, and the fencing token if they did and there is one.</returns>
+        private async Task<(bool Granted, long? FencingToken)> AcquireOnAllAsync(
+            string key,
+            byte[] value,
+            TimeSpan ttl,
+            TimeSpan timeout
+        )
+        {
+            if (!_fencingTokens)
+            {
+                var results = await ExecuteOnAllAsync(redis => redis.TryAcquireAsync(key, value, ttl), timeout)
+                    .ConfigureAwait(false);
+                return (results.Count(r => r == true) >= Quorum, null);
+            }
+
+            var fencingKey = GetFencingKey(key);
+            var tokens =
+                (await ExecuteOnAllAsync(
+                        redis => redis.TryAcquireWithFencingTokenAsync(key, fencingKey, value, ttl),
+                        timeout
+                    )
+                    .ConfigureAwait(false)).Where(result => result is { Answered: true, Answer: > 0, })
+                .Select(result => result.Answer)
+                .ToList();
+            if (tokens.Count < Quorum)
+            {
+                return (false, null);
+            }
+
+            // Any later acquisition is granted by a majority, which shares a master with every majority. So once a
+            // majority's counters are at least this token, every later token is greater.
+            var token = tokens.Max();
+            if (tokens.Count(t => t == token) < Quorum)
+            {
+                var raised = await ExecuteOnAllAsync(
+                        redis => redis.RaiseFencingCounterAsync(fencingKey, token),
+                        timeout
+                    )
+                    .ConfigureAwait(false);
+                if (raised.Count(r => r == true) < Quorum)
+                {
+                    return (false, null);
+                }
+            }
+
+            return (true, token);
+        }
+
+        /// <param name="lockId">The lock id.</param>
+        /// <param name="key">The lock key.</param>
+        /// <param name="ttl">The lock period.</param>
+        /// <param name="retryCount">How many times a failed round is retried; null for the configured count.</param>
+        /// <param name="cancellationToken">Stops retrying.</param>
         public async Task<DistributedLock?> LockAsync(
             string lockId,
             string key,
             TimeSpan ttl,
+            int? retryCount,
             CancellationToken cancellationToken
         )
         {
@@ -569,8 +855,7 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
                 var started = _timeProvider.GetTimestamp();
                 // Alongside the round rather than before it, so that it doesn't use up validity time
                 var verification = VerifyMastersAreDistinctAsync(timeout);
-                var results = await ExecuteOnAllAsync(redis => redis.TryAcquireAsync(key, value, ttl), timeout)
-                    .ConfigureAwait(false);
+                var (granted, fencingToken) = await AcquireOnAllAsync(key, value, ttl, timeout).ConfigureAwait(false);
                 try
                 {
                     await verification.ConfigureAwait(false);
@@ -582,16 +867,25 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
                 }
 
                 var validityTime = GetValidityTime(ttl, _timeProvider.GetElapsedTime(started));
-                if (results.Count(r => r == true) >= Quorum && validityTime > TimeSpan.Zero)
+                if (granted && validityTime > TimeSpan.Zero)
                 {
-                    return new DistributedLock(lockId, key, value, ttl, _timeProvider, validityTime);
+                    return new DistributedLock(
+                        lockId,
+                        key,
+                        value,
+                        ttl,
+                        _timeProvider,
+                        validityTime,
+                        fencingToken,
+                        owner
+                    );
                 }
 
                 // Also on the instances that didn't answer: they may still have set the key
                 await UnlockInstancesAsync(key, value, timeout).ConfigureAwait(false);
-                if (attempt >= _retryCount)
+                if (attempt >= (retryCount ?? _retryCount))
                 {
-                    logger.LogDebug("Failed to acquire the distributed lock '{LockId}'.", lockId);
+                    Log.AcquireFailed(logger, lockId);
                     return null;
                 }
 
@@ -618,10 +912,7 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
 
                 if (attempt >= _retryCount)
                 {
-                    logger.LogWarning(
-                        "Failed to release the distributed lock '{LockId}' on a majority of the Redis instances; it's left to expire.",
-                        lockObject.LockId
-                    );
+                    Log.ReleaseQuorumFailed(logger, lockObject.LockId);
                     return;
                 }
 
@@ -679,5 +970,132 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
                 await Task.Delay(GetRetryDelay(), _timeProvider, cancellationToken).ConfigureAwait(false);
             }
         }
+
+        /// <returns>
+        ///     How long until fewer than a majority of the instances hold the key, or null if fewer than a majority hold it
+        ///     now.
+        /// </returns>
+        public async Task<TimeSpan?> GetTimeToLiveAsync(string key)
+        {
+            var timesToLive =
+                (await ExecuteOnAllAsync(redis => redis.GetTimeToLiveAsync(key), QueryTimeout).ConfigureAwait(false))
+                .Where(result => result is { Answered: true, Answer: not null, })
+                .Select(result => result.Answer!.Value)
+                .OrderDescending()
+                .ToList();
+            return timesToLive.Count >= Quorum ? timesToLive[Quorum - 1] : null;
+        }
+
+        public async Task<RedisMastersStatus> GetMastersStatusAsync()
+        {
+            var results = await ExecuteOnAllAsync(redis => redis.PingAsync(), QueryTimeout).ConfigureAwait(false);
+            return new RedisMastersStatus(
+                Quorum,
+                results.Select((result, index) => new RedisMasterStatus(
+                            redisMasters[index].Name,
+                            result.Answered ? result.Answer : null
+                        )
+                    )
+                    .ToList()
+            );
+        }
+
+        /// <summary>
+        ///     Calls <paramref name="onReleased" /> whenever the key is released on any instance, until the result is
+        ///     disposed of. Instances that can't subscribe are left out: those waiting on them find out by trying again.
+        /// </summary>
+        /// <param name="key">The lock key.</param>
+        /// <param name="ttl">The lock period, which bounds how long to wait for an instance.</param>
+        /// <param name="remaining">How long the caller still waits for the lock, if it waits only so long.</param>
+        /// <param name="onReleased">Called on each release.</param>
+        public async Task<IAsyncDisposable> SubscribeToReleasesAsync(
+            string key,
+            TimeSpan ttl,
+            TimeSpan? remaining,
+            Action onReleased
+        )
+        {
+            var timeout = GetInstanceTimeout(ttl);
+            if (remaining < timeout)
+            {
+                timeout = remaining.Value;
+            }
+
+            var subscriptions = (await Task.WhenAll(
+                        redisMasters.Select(redis => ExecuteAsync(
+                                redis,
+                                r => DisposeIfLate(r.SubscribeToReleasesAsync(key, onReleased), timeout),
+                                timeout
+                            )
+                        )
+                    )
+                    .ConfigureAwait(false)).Where(result => result.Answered)
+                .Select(result => result.Answer)
+                .ToList();
+            return new Subscriptions(subscriptions);
+        }
+
+        /// <summary>
+        ///     Disposes of a subscription that arrives after the timeout, which no one else will: the caller stopped waiting
+        ///     for it.
+        /// </summary>
+        private Task<IAsyncDisposable> DisposeIfLate(Task<IAsyncDisposable> subscribing, TimeSpan timeout)
+        {
+            var started = _timeProvider.GetTimestamp();
+            _ = subscribing.ContinueWith(
+                async t =>
+                {
+                    if (t.Status == TaskStatus.RanToCompletion && _timeProvider.GetElapsedTime(started) >= timeout)
+                    {
+                        await t.Result.DisposeAsync().ConfigureAwait(false);
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+            return subscribing;
+        }
+
+        private sealed class Subscriptions(List<IAsyncDisposable> subscriptions) : IAsyncDisposable
+        {
+            public async ValueTask DisposeAsync()
+            {
+                foreach (var subscription in subscriptions)
+                {
+                    try
+                    {
+                        await subscription.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // The instance went away, and its subscription with it
+                    }
+                }
+            }
+        }
     }
+
+    /// <summary>Creates a lock manager that doesn't log.</summary>
+    /// <exception cref="OptionsValidationException">The options are invalid.</exception>
+    // Separate constructors rather than optional parameters: code compiled against the shorter ones keeps working
+    // ReSharper disable IntroduceOptionalParameters.Global
+    public RedisDistributedLockManager(IOptions<RedisDistributedLockOptions> redisDistributedLockOptions)
+        : this(redisDistributedLockOptions, null)
+    {
+    }
+
+    /// <summary>
+    ///     Creates a lock manager. The connections to the masters given by connection strings are opened in the
+    ///     background, so this doesn't wait for them.
+    /// </summary>
+    /// <exception cref="OptionsValidationException">The options are invalid.</exception>
+    public RedisDistributedLockManager(
+        IOptions<RedisDistributedLockOptions> redisDistributedLockOptions,
+        ILogger<RedisDistributedLockManager>? logger
+    )
+        : this(redisDistributedLockOptions, logger, null)
+    {
+    }
+    // ReSharper restore IntroduceOptionalParameters.Global
 }

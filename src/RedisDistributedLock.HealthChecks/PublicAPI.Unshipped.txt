@@ -1,0 +1,3 @@
+#nullable enable
+RedisDistributedLock.HealthChecks.RedisDistributedLockHealthChecksBuilderExtensions
+static RedisDistributedLock.HealthChecks.RedisDistributedLockHealthChecksBuilderExtensions.AddRedisDistributedLock(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! builder, string! name = "redis-distributed-lock", Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus? failureStatus = null, System.Collections.Generic.IEnumerable<string!>? tags = null, System.TimeSpan? timeout = null, string? lockManagerName = null) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!

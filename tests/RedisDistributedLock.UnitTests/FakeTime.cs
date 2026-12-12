@@ -1,5 +1,7 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using System;
+using System.Diagnostics.Metrics;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -15,7 +17,10 @@ internal static class FakeTime
 
     public static (RedisDistributedLockManager Manager, FakeRedisInstance[] Instances, FakeTimeProvider Time) Create(
         int instanceCount = 3,
-        Action<RedisDistributedLockOptions>? configure = null
+        Action<RedisDistributedLockOptions>? configure = null,
+        ILogger? logger = null,
+        IMeterFactory? meterFactory = null,
+        string? name = null
     )
     {
         var time = new FakeTimeProvider();
@@ -29,7 +34,7 @@ internal static class FakeTime
             TimeProvider = time,
         };
         configure?.Invoke(options);
-        return (new RedisDistributedLockManager(instances, options), instances, time);
+        return (new RedisDistributedLockManager(instances, options, logger, meterFactory, name), instances, time);
     }
 
     /// <summary>

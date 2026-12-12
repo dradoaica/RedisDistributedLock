@@ -1,0 +1,51 @@
+#nullable enable
+RedisDistributedLock.Abstractions.IDistributedLock
+RedisDistributedLock.Abstractions.IDistributedLock.IsValid.get -> bool
+RedisDistributedLock.Abstractions.IDistributedLock.Key.get -> string!
+RedisDistributedLock.Abstractions.IDistributedLock.LockId.get -> string!
+RedisDistributedLock.Abstractions.IDistributedLock.RemainingValidity.get -> System.TimeSpan
+RedisDistributedLock.Abstractions.IDistributedLockManager
+RedisDistributedLock.Abstractions.IDistributedLockManager.ReleaseLockAsync(RedisDistributedLock.Abstractions.IDistributedLock! lockHandle, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+RedisDistributedLock.Abstractions.IDistributedLockManager.RenewAsync(RedisDistributedLock.Abstractions.IDistributedLock! lockHandle, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<bool>!
+RedisDistributedLock.Abstractions.IDistributedLockManager.TryCreateRenewableLockHandleAsync(string! lockId, System.TimeSpan lockPeriod, System.TimeSpan leasePeriod, RedisDistributedLock.Abstractions.RenewalRetryStrategy retryStrategy, System.Func<bool>? preExecuteCheck, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<RedisDistributedLock.Abstractions.IRenewableDistributedLockHandle?>!
+RedisDistributedLock.Abstractions.IDistributedLockManager.TryLockAsync(string! lockId, System.TimeSpan lockPeriod, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<RedisDistributedLock.Abstractions.IDistributedLock?>!
+RedisDistributedLock.Abstractions.IRenewableDistributedLockHandle
+RedisDistributedLock.Abstractions.IRenewableDistributedLockHandle.InnerLock.get -> RedisDistributedLock.Abstractions.IDistributedLock!
+RedisDistributedLock.Abstractions.IRenewableDistributedLockHandle.LockLost.get -> System.Threading.CancellationToken
+RedisDistributedLock.Abstractions.RenewalRetryStrategy
+RedisDistributedLock.Abstractions.RenewalRetryStrategy.ExponentialBackoff = 0 -> RedisDistributedLock.Abstractions.RenewalRetryStrategy
+RedisDistributedLock.Abstractions.RenewalRetryStrategy.Speedup = 1 -> RedisDistributedLock.Abstractions.RenewalRetryStrategy
+RedisDistributedLock.DistributedLockLostException
+RedisDistributedLock.DistributedLockLostException.DistributedLockLostException(string! lockId) -> void
+RedisDistributedLock.DistributedLockLostException.LockId.get -> string!
+RedisDistributedLock.RedisDistributedLockExtensions
+RedisDistributedLock.RedisDistributedLockManager
+RedisDistributedLock.RedisDistributedLockManager.Dispose() -> void
+RedisDistributedLock.RedisDistributedLockManager.DisposeAsync() -> System.Threading.Tasks.ValueTask
+RedisDistributedLock.RedisDistributedLockManager.RedisDistributedLockManager(Microsoft.Extensions.Options.IOptions<RedisDistributedLock.RedisDistributedLockOptions!>! redisDistributedLockOptions) -> void
+RedisDistributedLock.RedisDistributedLockManager.RedisDistributedLockManager(Microsoft.Extensions.Options.IOptions<RedisDistributedLock.RedisDistributedLockOptions!>! redisDistributedLockOptions, Microsoft.Extensions.Logging.ILogger<RedisDistributedLock.RedisDistributedLockManager!>? logger) -> void
+RedisDistributedLock.RedisDistributedLockManager.ReleaseLockAsync(RedisDistributedLock.Abstractions.IDistributedLock! lockHandle, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+RedisDistributedLock.RedisDistributedLockManager.RenewAsync(RedisDistributedLock.Abstractions.IDistributedLock! lockHandle, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<bool>!
+RedisDistributedLock.RedisDistributedLockManager.TryCreateRenewableLockHandleAsync(string! lockId, System.TimeSpan lockPeriod, System.TimeSpan leasePeriod, RedisDistributedLock.Abstractions.RenewalRetryStrategy retryStrategy, System.Func<bool>? preExecuteCheck, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<RedisDistributedLock.Abstractions.IRenewableDistributedLockHandle?>!
+RedisDistributedLock.RedisDistributedLockManager.TryLockAsync(string! lockId, System.TimeSpan lockPeriod, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<RedisDistributedLock.Abstractions.IDistributedLock?>!
+RedisDistributedLock.RedisDistributedLockOptions
+RedisDistributedLock.RedisDistributedLockOptions.ConnectionMultiplexers.get -> System.Collections.Generic.IList<StackExchange.Redis.IConnectionMultiplexer!>!
+RedisDistributedLock.RedisDistributedLockOptions.ConnectionMultiplexers.set -> void
+RedisDistributedLock.RedisDistributedLockOptions.InstanceTimeout.get -> System.TimeSpan?
+RedisDistributedLock.RedisDistributedLockOptions.InstanceTimeout.set -> void
+RedisDistributedLock.RedisDistributedLockOptions.LockPrefix.get -> string!
+RedisDistributedLock.RedisDistributedLockOptions.LockPrefix.set -> void
+RedisDistributedLock.RedisDistributedLockOptions.RedisConnectionString.get -> string?
+RedisDistributedLock.RedisDistributedLockOptions.RedisConnectionString.set -> void
+RedisDistributedLock.RedisDistributedLockOptions.RedisConnectionStrings.get -> System.Collections.Generic.IList<string!>!
+RedisDistributedLock.RedisDistributedLockOptions.RedisConnectionStrings.set -> void
+RedisDistributedLock.RedisDistributedLockOptions.RedisDistributedLockOptions() -> void
+RedisDistributedLock.RedisDistributedLockOptions.RetryCount.get -> int
+RedisDistributedLock.RedisDistributedLockOptions.RetryCount.set -> void
+RedisDistributedLock.RedisDistributedLockOptions.RetryDelay.get -> System.TimeSpan
+RedisDistributedLock.RedisDistributedLockOptions.RetryDelay.set -> void
+RedisDistributedLock.RedisDistributedLockOptions.TimeProvider.get -> System.TimeProvider!
+RedisDistributedLock.RedisDistributedLockOptions.TimeProvider.set -> void
+static RedisDistributedLock.RedisDistributedLockExtensions.AddRedisDistributedLock(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! redisConnectionString, System.Action<RedisDistributedLock.RedisDistributedLockOptions!>? customiseRedisDistributedLockOptions = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static RedisDistributedLock.RedisDistributedLockExtensions.AddRedisDistributedLock(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<RedisDistributedLock.RedisDistributedLockOptions!>! configureRedisDistributedLockOptions) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static RedisDistributedLock.RedisDistributedLockExtensions.AddRedisDistributedLock(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Collections.Generic.IEnumerable<string!>! redisConnectionStrings, System.Action<RedisDistributedLock.RedisDistributedLockOptions!>? customiseRedisDistributedLockOptions = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

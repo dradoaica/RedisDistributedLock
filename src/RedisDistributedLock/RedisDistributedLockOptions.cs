@@ -41,6 +41,13 @@ public class RedisDistributedLockOptions
     /// <summary>The upper bound of the random delay before each retry.</summary>
     public TimeSpan RetryDelay { get; set; } = TimeSpan.FromMilliseconds(200);
 
+    /// <summary>
+    ///     Whether locks get a <see cref="Abstractions.IDistributedLock.FencingToken" />. Each lock id then has a counter
+    ///     key next to its lock key (the key with <c>:fencing</c> appended), which never expires, and acquiring a lock takes a
+    ///     second round trip when the masters' counters differ. Off by default.
+    /// </summary>
+    public bool EnableFencingTokens { get; set; }
+
     /// <summary>The clock that lock periods, timeouts and delays are measured with. Replaceable for tests.</summary>
     public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 }
