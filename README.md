@@ -258,6 +258,12 @@ concurrently. For that, also make the protected resource reject stale writers, w
 [fencing token](#fencing-tokens) (see also
 [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html)).
 
+## What's new in 3.2.1
+
+3.2.1 is a drop-in update of 3.2, with no changes to the public API or behavior:
+
+- **Dependencies**: the Microsoft.Extensions dependencies of both packages are on 10.0.16.
+
 ## What's new in 3.2
 
 3.2 is a drop-in update of 3.1: everything it adds is optional, and code written for 3.1 compiles and behaves as before.
