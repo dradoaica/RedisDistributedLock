@@ -447,6 +447,12 @@ public class RedisDistributedLockManagerTests
         Assert.Contains(expectedInMessage, exception.Message);
     }
 
+    [Theory]
+    [InlineData("localhost:6379", nameof(RedisDistributedLockManager))]
+    [InlineData("localhost:6379,name=orders", "orders")]
+    public void ClientName_IsTheOneOfTheConnectionString_IfItHasOne(string connectionString, string clientName) =>
+        Assert.Equal(clientName, RedisDistributedLockManager.GetConfiguration(connectionString).ClientName);
+
     private sealed class ForeignLock : IDistributedLock
     {
         public string LockId => "foreign";

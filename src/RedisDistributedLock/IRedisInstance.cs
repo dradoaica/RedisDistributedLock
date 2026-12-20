@@ -30,9 +30,12 @@ internal interface IRedisInstance
     /// <returns>True if the key was extended, false if it no longer exists or holds another value.</returns>
     Task<bool> TryExtendAsync(string key, byte[] value, TimeSpan ttl);
 
-    /// <summary>Deletes the key if it holds the value, and then lets those waiting for the key know.</summary>
+    /// <summary>Deletes the key if it holds the value.</summary>
+    /// <param name="key">The lock key.</param>
+    /// <param name="value">The value the key must hold.</param>
+    /// <param name="notifyWaiters">Whether to let those waiting for the key know, if it was deleted.</param>
     /// <returns>True if the key was deleted or didn't exist, false if it holds another value.</returns>
-    Task<bool> TryReleaseAsync(string key, byte[] value);
+    Task<bool> TryReleaseAsync(string key, byte[] value, bool notifyWaiters);
 
     /// <returns>How long the key still lives, or null if it doesn't exist.</returns>
     Task<TimeSpan?> GetTimeToLiveAsync(string key);

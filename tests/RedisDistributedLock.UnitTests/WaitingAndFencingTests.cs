@@ -130,6 +130,37 @@ public class WaitingAndFencingTests
     }
 
     [Fact]
+    public async Task TryLock_WithWaitTimeout_DoesNotWakeItselfUp_WhenAMasterLostTheHoldersKey()
+    {
+        var (manager, instances, _) = FakeTime.Create();
+        var holder = await manager.TryLockAsync("a", Period, TestCancelled);
+        Assert.NotNull(holder);
+        instances[2].Clear();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestCancelled);
+        var stopWaiting = cancellation.Token;
+
+        // On another thread: a waiter that keeps waking itself up never yields, since the fakes answer at once
+        var waiting = Task.Run(
+            () => manager.TryLockAsync("a", Period, Timeout.InfiniteTimeSpan, stopWaiting),
+            TestCancelled
+        );
+        await WaitForSubscribersAsync(instances);
+        // Real time for it to go wrong in: the clock stands still, so only a release may cause another attempt
+        await Task.Delay(100, TestCancelled);
+        var attempts = instances[0].AcquireAttempts;
+        if (attempts > 3)
+        {
+            await cancellation.CancelAsync();
+        }
+
+        // The holder's, and the waiter's before and after subscribing
+        Assert.InRange(attempts, 1, 3);
+
+        await manager.ReleaseLockAsync(holder, TestCancelled);
+        Assert.NotNull(await waiting.WaitAsync(TimeSpan.FromSeconds(10), TestCancelled));
+    }
+
+    [Fact]
     public async Task Lock_DisposedOf_IsReleased()
     {
         var (manager, instances, _) = FakeTime.Create();

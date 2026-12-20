@@ -138,7 +138,7 @@ Please open an [issue](https://github.com/dradoaica/RedisDistributedLock/issues/
   The cleanup should leave the code unchanged and the inspection report no issues. Suppress an intended finding where
   it occurs (e.g. public API that nothing in the solution calls), with a comment saying why.
 - Use `ConfigureAwait(false)` on awaited calls inside the library.
-- Don't bump `<Version>` in `RedisDistributedLock.csproj` in your PR. A release is a published GitHub release: the
+- Don't bump `<Version>` in `src/Directory.Build.props` in your PR. A release is a published GitHub release: the
   Release workflow runs the tests, packs the project with the version of the release's tag (e.g. `3.0.0`) and pushes it
   to GitHub Packages (and to nuget.org, when a `NUGET_API_KEY` secret is set).
 - Update `README.md` when you change public APIs or behavior.

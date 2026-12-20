@@ -22,12 +22,16 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
     private readonly Dictionary<string, long> _counters = new();
     private readonly Dictionary<string, (byte[] Value, long ExpiresAt)> _keys = new();
     private readonly List<(string Key, Action OnReleased)> _subscribers = [];
+    private int _acquireAttempts;
     private int _extensions;
 
     public FakeRedisMode Mode { get; set; } = FakeRedisMode.Healthy;
 
     /// <summary>What identifies the server; two instances with the same one are the same master.</summary>
     public string ServerId { get; set; } = Guid.NewGuid().ToString("N");
+
+    /// <summary>How many times acquiring a key was tried, without a fencing token.</summary>
+    public int AcquireAttempts => Volatile.Read(ref _acquireAttempts);
 
     /// <summary>How many times a key was extended.</summary>
     public int Extensions => Volatile.Read(ref _extensions);
@@ -57,6 +61,7 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
 
     public Task<bool> TryAcquireAsync(string key, byte[] value, TimeSpan ttl) => ExecuteAsync(() =>
         {
+            Interlocked.Increment(ref _acquireAttempts);
             if (TryGet(key, out _))
             {
                 return false;
@@ -134,7 +139,7 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
         }
     );
 
-    public Task<bool> TryReleaseAsync(string key, byte[] value) => ExecuteAsync(() =>
+    public Task<bool> TryReleaseAsync(string key, byte[] value, bool notifyWaiters) => ExecuteAsync(() =>
         {
             if (!TryGet(key, out var current))
             {
@@ -148,7 +153,7 @@ internal sealed class FakeRedisInstance(string name, TimeProvider timeProvider) 
 
             foreach (var (subscribedKey, onReleased) in _subscribers.ToArray())
             {
-                if (subscribedKey == key)
+                if (notifyWaiters && subscribedKey == key)
                 {
                     onReleased();
                 }

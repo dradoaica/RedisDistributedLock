@@ -452,6 +452,11 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
                     .ConfigureAwait(false);
                 await stopDelay.CancelAsync().ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref released).Task.IsCompleted)
+                {
+                    // Others may go for it at the same time, so that nobody gets a majority: then try again soon
+                    delay = DistributedLockManagerDefaults.InitialDelay(_retryDelay);
+                }
             }
         }
         finally
@@ -504,10 +509,10 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
         return redisConnectionStrings.Distinct().ToList();
     }
 
-    private static ConfigurationOptions GetConfiguration(string redisConnectionString)
+    internal static ConfigurationOptions GetConfiguration(string redisConnectionString)
     {
         var configuration = ConfigurationOptions.Parse(redisConnectionString);
-        configuration.ClientName = $"{nameof(RedisDistributedLockManager)}";
+        configuration.ClientName ??= nameof(RedisDistributedLockManager);
         // A master that is down must not prevent the others from forming a quorum: keep connecting in the
         // background instead of throwing, and fail commands right away instead of queueing them until it's back
         configuration.AbortOnConnectFail = false;
@@ -727,7 +732,15 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
             .ToArray();
 
         private Task<bool?[]> UnlockInstancesAsync(string key, byte[] value, TimeSpan timeout) =>
-            ExecuteOnAllAsync(redis => redis.TryReleaseAsync(key, value), timeout);
+            ExecuteOnAllAsync(redis => redis.TryReleaseAsync(key, value, true), timeout);
+
+        /// <summary>
+        ///     Cleans up after an attempt that didn't acquire the lock. Nobody is told: the lock wasn't released, and a
+        ///     waiter that is granted a minority of the instances, e.g. one that restarted and lost the holder's key, would wake
+        ///     itself up again and again.
+        /// </summary>
+        private Task UndoAcquireAsync(string key, byte[] value, TimeSpan timeout) =>
+            ExecuteOnAllAsync(redis => redis.TryReleaseAsync(key, value, false), timeout);
 
         /// <summary>
         ///     Throws if two of the configured masters turn out to be the same server, e.g. addressed once by name and once
@@ -862,7 +875,7 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
                 }
                 catch
                 {
-                    await UnlockInstancesAsync(key, value, timeout).ConfigureAwait(false);
+                    await UndoAcquireAsync(key, value, timeout).ConfigureAwait(false);
                     throw;
                 }
 
@@ -882,7 +895,7 @@ public class RedisDistributedLockManager : IDistributedLockManager, IDisposable,
                 }
 
                 // Also on the instances that didn't answer: they may still have set the key
-                await UnlockInstancesAsync(key, value, timeout).ConfigureAwait(false);
+                await UndoAcquireAsync(key, value, timeout).ConfigureAwait(false);
                 if (attempt >= (retryCount ?? _retryCount))
                 {
                     Log.AcquireFailed(logger, lockId);

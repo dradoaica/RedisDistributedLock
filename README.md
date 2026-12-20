@@ -239,8 +239,8 @@ Invalid options (no master, a timeout that isn't positive, a negative retry coun
 
 Connections created from connection strings are opened in the background, so creating the lock manager doesn't wait for
 them. They always use `abortConnect=false` and fail commands right away while disconnected, so that an unreachable
-master can't hold up the others. Connections you pass in keep your settings; the `InstanceTimeout` still applies to
-them.
+master can't hold up the others. Their client name is `RedisDistributedLockManager`, unless the connection string has a
+`name=`. Connections you pass in keep your settings; the `InstanceTimeout` still applies to them.
 
 Each master must be configured only once. A master that is configured twice, e.g. once by name and once by IP address,
 would get two votes, so the lock manager compares the run ids of the masters and throws an `InvalidOperationException`
@@ -257,6 +257,18 @@ So use these locks to avoid doing the same work twice, not as the only protectio
 concurrently. For that, also make the protected resource reject stale writers, with a version check or a
 [fencing token](#fencing-tokens) (see also
 [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html)).
+
+## What's new in 3.2.2
+
+3.2.2 is a drop-in update of 3.2.1, with no changes to the public API:
+
+- **Fix**: waiting for a lock no longer turns into a busy loop when a minority of the masters don't have the holder's
+  key, e.g. because one restarted without persistence. The waiter was granted the lock by those masters only, gave it
+  back, and took that for a release of the lock, so it tried again at once, over and over.
+- **Trimming and native AOT**: the assemblies are marked as compatible. Binding the options from configuration still
+  isn't, and warns about it.
+- **Client name**: a `name=` in a connection string is kept, instead of being replaced by `RedisDistributedLockManager`.
+- **Dependencies**: StackExchange.Redis is on 3.6.0.
 
 ## What's new in 3.2.1
 

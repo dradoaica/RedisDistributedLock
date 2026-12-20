@@ -130,7 +130,7 @@ internal sealed class RedisInstance(Task<IConnectionMultiplexer> multiplexer, IE
         return result == 1;
     }
 
-    public async Task<bool> TryReleaseAsync(string key, byte[] value)
+    public async Task<bool> TryReleaseAsync(string key, byte[] value, bool notifyWaiters)
     {
         var connection = await multiplexer.ConfigureAwait(false);
         RedisKey[] keys = [key,];
@@ -138,7 +138,7 @@ internal sealed class RedisInstance(Task<IConnectionMultiplexer> multiplexer, IE
         var result = (long)await connection.GetDatabase()
             .ScriptEvaluateAsync(ReleaseScript, keys, values)
             .ConfigureAwait(false);
-        if (result == 2)
+        if (notifyWaiters && result == 2)
         {
             // Not part of the script, so that a server whose access control list doesn't allow publishing can still
             // release locks; those waiting then find out when they next try
