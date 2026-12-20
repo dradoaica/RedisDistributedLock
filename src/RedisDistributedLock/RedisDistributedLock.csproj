@@ -35,7 +35,7 @@
         <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16"/>
         <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.16"/>
         <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="10.0.16"/>
-        <PackageReference Include="StackExchange.Redis" Version="3.5.0"/>
+        <PackageReference Include="StackExchange.Redis" Version="3.6.0"/>
     </ItemGroup>
 
     <!-- the public API, released (Shipped) and not yet released (Unshipped): a change to it fails the build until it is
